@@ -1,0 +1,249 @@
+/** Acceso a la base de datos: clientes, solicitudes y auditoría. */
+import {
+  calcularTotales, validarDatos, detectarTipo, normalizarIdentificacion, FORMAS_PAGO, CAMPO_ADICIONAL_ENSENANZA,
+  aCentavos, formato, verificarEmisor, type DatosFactura, type Emisor, type FormaPago, type TipoIdentificacion,
+} from "../../../packages/core/src";
+import type { Env } from "./env";
+import { ahoraIso, aleatorioBase64Url, fechaEcuador, finDelDiaEcuador, jsonCanonico, nuevoId, sha256Hex } from "./util";
+
+export interface Cliente {
+  identificacion: string;
+  tipo: TipoIdentificacion;
+  nombre: string;
+  direccion: string;
+  correo: string;
+  telefono?: string | null;
+  deportista?: string | null;
+  notas?: string | null;
+  creado_en?: string;
+  actualizado_en?: string;
+}
+
+export const ESTADOS_ACTIVOS = ["PENDIENTE", "APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO", "AUTORIZADA"] as const;
+
+export function emisorDe(env: Env): Emisor {
+  if (!env.EMISOR_JSON) throw new Error("Falta configurar los datos del emisor (EMISOR_JSON).");
+  const e = JSON.parse(env.EMISOR_JSON) as Emisor;
+  verificarEmisor(e);
+  return e;
+}
+
+export async function auditar(env: Env, actor: string, accion: string, solicitudId?: string | null, detalle?: unknown) {
+  await env.DB.prepare("INSERT INTO auditoria (en, actor, accion, solicitud_id, detalle) VALUES (?,?,?,?,?)")
+    .bind(ahoraIso(), actor, accion, solicitudId ?? null, detalle === undefined ? null : JSON.stringify(detalle))
+    .run();
+}
+
+// ---------- Clientes ----------
+
+export async function buscarClientes(env: Env, q: string): Promise<Cliente[]> {
+  const t = q.trim();
+  const id = normalizarIdentificacion(t);
+  if (/^\d{10,13}$/.test(id)) {
+    const r = await env.DB.prepare("SELECT * FROM clientes WHERE identificacion = ?").bind(id).all<Cliente>();
+    return r.results;
+  }
+  const like = `%${t.replace(/[%_]/g, "")}%`;
+  const r = await env.DB.prepare(
+    "SELECT * FROM clientes WHERE nombre LIKE ?1 COLLATE NOCASE OR deportista LIKE ?1 COLLATE NOCASE OR correo LIKE ?1 COLLATE NOCASE ORDER BY nombre LIMIT 20",
+  ).bind(like).all<Cliente>();
+  return r.results;
+}
+
+export async function obtenerCliente(env: Env, identificacion: string): Promise<Cliente | null> {
+  return env.DB.prepare("SELECT * FROM clientes WHERE identificacion = ?").bind(normalizarIdentificacion(identificacion)).first<Cliente>();
+}
+
+export function validarCliente(c: Partial<Cliente>): { cliente?: Cliente; errores: string[] } {
+  const errores: string[] = [];
+  const id = normalizarIdentificacion(c.identificacion ?? "");
+  const tipo = (c.tipo as TipoIdentificacion | undefined) ?? detectarTipo(id);
+  if (!tipo) errores.push("La cédula o RUC no es válido según el dígito verificador oficial.");
+  else if (tipo === "05" && id.length !== 10) errores.push("Una cédula tiene 10 dígitos.");
+  else if (tipo === "04" && id.length !== 13) errores.push("Un RUC tiene 13 dígitos.");
+  const nombre = (c.nombre ?? "").trim().toUpperCase();
+  if (!nombre) errores.push("Falta nombres y apellidos o razón social.");
+  if (!(c.direccion ?? "").trim()) errores.push("Falta la dirección.");
+  const correo = (c.correo ?? "").trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(correo)) errores.push("Correo electrónico inválido.");
+  if (errores.length) return { errores };
+  return {
+    errores,
+    cliente: {
+      identificacion: id, tipo: tipo!, nombre, direccion: c.direccion!.trim(), correo,
+      telefono: c.telefono?.trim() || null, deportista: c.deportista?.trim() || null, notas: c.notas?.trim() || null,
+    },
+  };
+}
+
+export async function guardarCliente(env: Env, entrada: Partial<Cliente>, actor: string) {
+  const { cliente, errores } = validarCliente(entrada);
+  if (!cliente) return { ok: false as const, errores };
+  const ahora = ahoraIso();
+  const previo = await obtenerCliente(env, cliente.identificacion);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO clientes (identificacion, tipo, nombre, direccion, correo, telefono, deportista, notas, creado_en, actualizado_en)
+       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
+       ON CONFLICT (identificacion) DO UPDATE SET tipo=?2, nombre=?3, direccion=?4, correo=?5, telefono=?6, deportista=?7, notas=?8, actualizado_en=?9`,
+    ).bind(cliente.identificacion, cliente.tipo, cliente.nombre, cliente.direccion, cliente.correo, cliente.telefono, cliente.deportista, cliente.notas, ahora),
+    env.DB.prepare("INSERT INTO clientes_versiones (identificacion, datos_json, registrado_en, origen) VALUES (?,?,?,?)")
+      .bind(cliente.identificacion, JSON.stringify(cliente), ahora, actor),
+  ]);
+  await auditar(env, actor, previo ? "cliente_actualizado" : "cliente_registrado", null, { identificacion: cliente.identificacion });
+  return { ok: true as const, accion: previo ? "actualizado" : "registrado", cliente: await obtenerCliente(env, cliente.identificacion) };
+}
+
+// ---------- Solicitudes ----------
+
+export interface Solicitud {
+  id: string;
+  corrige_a: string | null;
+  identificacion: string;
+  datos_json: string;
+  version_hash: string;
+  total_centavos: number;
+  campo_valor: string;
+  estado: string;
+  token_hash: string | null;
+  token_expira: string | null;
+  token_usado: number;
+  motivo: string | null;
+  creado_en: string;
+  actualizado_en: string;
+  decidido_en: string | null;
+  serie: string | null;
+  secuencial: number | null;
+  codigo_numerico: string | null;
+  clave_acceso: string | null;
+  xml_firmado: string | null;
+  intentos: number;
+  proximo_intento: string | null;
+  ultimo_error: string | null;
+  numero_autorizacion: string | null;
+  fecha_autorizacion: string | null;
+}
+
+export interface PedidoFactura {
+  identificacion: string;
+  precioUnitario: string;
+  formaPago: FormaPago;
+  descripcionAdicional: string;
+  descuento?: string;
+  corrigeA?: string;
+}
+
+export async function obtenerSolicitud(env: Env, id: string): Promise<Solicitud | null> {
+  return env.DB.prepare("SELECT * FROM solicitudes WHERE id = ?").bind(id).first<Solicitud>();
+}
+
+export async function posiblesDuplicados(env: Env, identificacion: string, totalCentavos: number, campoValor: string, excluir?: string) {
+  const r = await env.DB.prepare(
+    `SELECT id, estado, serie, secuencial, creado_en FROM solicitudes
+     WHERE identificacion = ? AND total_centavos = ? AND lower(trim(campo_valor)) = lower(trim(?))
+       AND estado IN (${ESTADOS_ACTIVOS.map(() => "?").join(",")}) AND id IS NOT ?`,
+  ).bind(identificacion, totalCentavos, campoValor, ...ESTADOS_ACTIVOS, excluir ?? null).all<{ id: string; estado: string; serie: string | null; secuencial: number | null; creado_en: string }>();
+  return r.results;
+}
+
+/** Crea la versión inmutable y un enlace de aprobación de un solo uso. No emite nada. */
+export async function prepararSolicitud(env: Env, p: PedidoFactura, actor: string) {
+  const emisor = emisorDe(env);
+  const cliente = await obtenerCliente(env, p.identificacion);
+  if (!cliente) return { ok: false as const, errores: ["El cliente no está registrado. Regístralo primero con sus datos confirmados."] };
+  if (!(p.formaPago in FORMAS_PAGO)) return { ok: false as const, errores: ["Forma de pago inválida."] };
+
+  const datos: DatosFactura = {
+    fechaEmision: fechaEcuador(),
+    comprador: { identificacion: cliente.identificacion, tipo: cliente.tipo, razonSocial: cliente.nombre, direccion: cliente.direccion, correo: cliente.correo, telefono: cliente.telefono ?? undefined },
+    precioUnitario: formato(aCentavos(p.precioUnitario)),
+    descuento: formato(aCentavos(p.descuento ?? "0")),
+    formaPago: p.formaPago,
+    campoAdicionalNombre: CAMPO_ADICIONAL_ENSENANZA,
+    campoAdicionalValor: p.descripcionAdicional.trim(),
+  };
+  const errores = validarDatos(datos);
+  if (errores.length) return { ok: false as const, errores };
+
+  if (p.corrigeA) {
+    const previa = await obtenerSolicitud(env, p.corrigeA);
+    if (!previa) return { ok: false as const, errores: ["La solicitud a corregir no existe."] };
+    if (!["PENDIENTE", "CORRECCION_SOLICITADA"].includes(previa.estado)) {
+      return { ok: false as const, errores: [`La solicitud ${previa.id} está en estado ${previa.estado} y no puede corregirse.`] };
+    }
+  }
+
+  const totales = calcularTotales(datos);
+  const datosJson = jsonCanonico({ ...datos, serie: `${emisor.estab}-${emisor.ptoEmi}` });
+  const versionHash = await sha256Hex(datosJson);
+  const id = nuevoId();
+  const token = aleatorioBase64Url(32);
+  const expira = new Date(Math.min(Date.now() + 12 * 3600_000, finDelDiaEcuador(datos.fechaEmision).getTime()));
+  const ahora = ahoraIso();
+  const duplicados = await posiblesDuplicados(env, cliente.identificacion, totales.total, datos.campoAdicionalValor, p.corrigeA);
+
+  const stmts = [
+    env.DB.prepare(
+      `INSERT INTO solicitudes (id, corrige_a, identificacion, datos_json, version_hash, total_centavos, campo_valor, estado, token_hash, token_expira, creado_en, actualizado_en)
+       VALUES (?,?,?,?,?,?,?, 'PENDIENTE', ?,?,?,?)`,
+    ).bind(id, p.corrigeA ?? null, cliente.identificacion, datosJson, versionHash, totales.total, datos.campoAdicionalValor, await sha256Hex(token), expira.toISOString(), ahora, ahora),
+  ];
+  // Una corrección invalida la aprobación anterior.
+  if (p.corrigeA) {
+    stmts.push(env.DB.prepare(
+      "UPDATE solicitudes SET estado = 'REEMPLAZADA', token_usado = 1, actualizado_en = ? WHERE id = ? AND estado IN ('PENDIENTE','CORRECCION_SOLICITADA')",
+    ).bind(ahora, p.corrigeA));
+  }
+  await env.DB.batch(stmts);
+  await auditar(env, actor, "solicitud_preparada", id, { versionHash, corrigeA: p.corrigeA ?? null, duplicados: duplicados.map((d) => d.id) });
+
+  const base = (env.URL_PUBLICA ?? "").replace(/\/$/, "");
+  return {
+    ok: true as const,
+    id,
+    estado: "PENDIENTE DE APROBACIÓN — FACTURA NO EMITIDA",
+    enlaceAprobacion: `${base}/aprobar/${id}#t=${token}`,
+    expira: expira.toISOString(),
+    versionHash,
+    previsualizacion: previsualizacion(emisor, datos),
+    posiblesDuplicados: duplicados,
+  };
+}
+
+export function previsualizacion(emisor: Emisor, d: DatosFactura) {
+  const t = calcularTotales(d);
+  return {
+    "Fecha de emisión": d.fechaEmision,
+    "Cliente": d.comprador.razonSocial,
+    [d.comprador.tipo === "04" ? "RUC" : "Cédula"]: d.comprador.identificacion,
+    "Dirección": d.comprador.direccion,
+    "Correo electrónico": d.comprador.correo,
+    "Nombre comercial": emisor.nombreComercial,
+    "Establecimiento": emisor.estab,
+    "Punto de emisión": `${emisor.ptoEmi} (propuesto, pendiente de validación tributaria)`,
+    "Código y descripción": "0001 — ENSEÑANZA",
+    "Cantidad": "1",
+    "Precio unitario": `$${formato(aCentavos(d.precioUnitario))}`,
+    "Descuento": `$${formato(t.descuento)}`,
+    "Impuestos": `IVA 0% sobre $${formato(t.baseIva0)} = $0.00 · ICE $0.00 · Propina: no`,
+    "Forma de pago": `${d.formaPago} — ${FORMAS_PAGO[d.formaPago]}`,
+    "Campo adicional": d.campoAdicionalNombre,
+    "Descripción adicional": d.campoAdicionalValor,
+    "Valor total": `$${formato(t.total)}`,
+    "Guía de remisión": "(vacía)",
+    "Ambiente": "PRUEBAS (sin validez tributaria)",
+  };
+}
+
+export async function listarSolicitudes(env: Env, estado?: string, limite = 20) {
+  const sql = estado
+    ? "SELECT id, identificacion, estado, total_centavos, campo_valor, serie, secuencial, clave_acceso, creado_en FROM solicitudes WHERE estado = ? ORDER BY creado_en DESC LIMIT ?"
+    : "SELECT id, identificacion, estado, total_centavos, campo_valor, serie, secuencial, clave_acceso, creado_en FROM solicitudes ORDER BY creado_en DESC LIMIT ?";
+  const st = estado ? env.DB.prepare(sql).bind(estado, limite) : env.DB.prepare(sql).bind(limite);
+  return (await st.all()).results;
+}
+
+export async function historialCliente(env: Env, identificacion: string) {
+  return (await env.DB.prepare("SELECT * FROM historial_facturas WHERE identificacion = ? ORDER BY numero DESC")
+    .bind(normalizarIdentificacion(identificacion)).all()).results;
+}

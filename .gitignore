@@ -1,0 +1,13 @@
+node_modules/
+.wrangler/
+.dev.vars*
+*.p12
+*.pfx
+*.pem
+*.key
+/tmp/
+salida/
+respaldos/
+*.enc
+tests/.cert/
+*.whl

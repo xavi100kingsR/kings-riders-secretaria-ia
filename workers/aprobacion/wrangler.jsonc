@@ -1,0 +1,22 @@
+// Servicio de aprobación y firma. Única pieza con base de datos y firma electrónica.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "kr-aprobacion",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Las variables con datos reales (ADMIN_EMAIL, EMISOR_JSON, ACCESS_*, URL_PUBLICA) se definen en el panel de
+  // Cloudflare, nunca en el repositorio. keep_vars evita que un despliegue las borre.
+  "keep_vars": true,
+  "vars": {
+    "ENTORNO": "nube",
+    "PERMITIR_CARGA_FIRMA": "no"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "kr-secretaria", "migrations_dir": "migrations" }
+  ],
+  "triggers": { "crons": ["*/2 * * * *", "0 8 * * *"] },
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
+}

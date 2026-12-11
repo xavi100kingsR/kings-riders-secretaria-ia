@@ -1,0 +1,278 @@
+/**
+ * Servicio de aprobación y firma (Worker "kr-aprobacion").
+ * - Interfaz web privada (Cloudflare Access + verificación del JWT y del correo de Xavier).
+ * - Única pieza con acceso a la base de datos y a la firma electrónica.
+ * - Expone a la secretaría (conector MCP) una API interna SIN funciones de aprobar, firmar o emitir.
+ */
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type FormaPago } from "../../../packages/core/src";
+import type { Env } from "./env";
+import { verificarAcceso } from "./auth";
+import {
+  auditar, buscarClientes, emisorDe, guardarCliente, historialCliente, listarSolicitudes, obtenerCliente, obtenerSolicitud,
+  posiblesDuplicados, prepararSolicitud, previsualizacion, type Cliente, type PedidoFactura,
+} from "./datos";
+import { decidir, procesar, procesarPendientes, type Decision } from "./emision";
+import { cargarFirma, estadoFirma } from "./firma";
+import { crearRespaldo, exportarTodo } from "./respaldo";
+import { NOMBRE_ESTADO, filas, pagina, vistaAprobacion } from "./ui";
+import { aBytes, aleatorioBase64Url, escaparHtml as e, horaLegible } from "./util";
+
+// ---------------- API interna para la secretaría (Service Binding RPC) ----------------
+// Deliberadamente NO incluye: aprobar, decidir, firmar, emitir, enviar al SRI, cargar firma ni leer secretos.
+export class SecretariaAPI extends WorkerEntrypoint<Env> {
+  async buscarClientes(q: string) {
+    return buscarClientes(this.env, q);
+  }
+  async obtenerCliente(identificacion: string) {
+    return obtenerCliente(this.env, identificacion);
+  }
+  async guardarCliente(datos: Partial<Cliente>, confirmadoPorXavier: boolean) {
+    if (confirmadoPorXavier !== true) return { ok: false, errores: ["Primero muestra los datos a Xavier y registra solo después de su confirmación."] };
+    return guardarCliente(this.env, datos, "secretaria");
+  }
+  async historialCliente(identificacion: string) {
+    return historialCliente(this.env, identificacion);
+  }
+  async prepararFactura(p: PedidoFactura) {
+    return prepararSolicitud(this.env, p, "secretaria");
+  }
+  async consultarSolicitud(id: string) {
+    const s = await obtenerSolicitud(this.env, id);
+    if (!s) return null;
+    const emisor = emisorDe(this.env);
+    const datos = JSON.parse(s.datos_json) as DatosFactura;
+    const base = (this.env.URL_PUBLICA ?? "").replace(/\/$/, "");
+    return {
+      id: s.id,
+      estado: s.estado,
+      descripcionEstado: NOMBRE_ESTADO[s.estado]?.t ?? s.estado,
+      corrigeA: s.corrige_a,
+      motivoCorreccion: s.estado === "CORRECCION_SOLICITADA" ? s.motivo : null,
+      numero: s.secuencial ? numeroFactura(emisor, s.secuencial) : null,
+      claveAcceso: s.clave_acceso,
+      numeroAutorizacion: s.numero_autorizacion,
+      fechaAutorizacion: s.fecha_autorizacion,
+      ultimoError: s.ultimo_error,
+      previsualizacion: previsualizacion(emisor, datos),
+      enlaceEstado: `${base}/solicitud/${s.id}`,
+      documentos: s.estado === "AUTORIZADA"
+        ? { pdf: `${base}/documento/${s.clave_acceso}/pdf`, xml: `${base}/documento/${s.clave_acceso}/xml` }
+        : null,
+    };
+  }
+  async listarSolicitudes(estado?: string, limite?: number) {
+    return listarSolicitudes(this.env, estado, Math.min(limite ?? 20, 100));
+  }
+  async revisarDuplicados(identificacion: string, total: string, descripcion: string) {
+    const [e, c] = total.split(".");
+    return posiblesDuplicados(this.env, identificacion, Number(e) * 100 + Number((c ?? "0").padEnd(2, "0").slice(0, 2)), descripcion);
+  }
+  async estadoSistema() {
+    const emisor = emisorDe(this.env);
+    return {
+      ambiente: "PRUEBAS",
+      produccionHabilitada: PRODUCCION_HABILITADA,
+      serie: `${emisor.estab}-${emisor.ptoEmi}`,
+      nota: "El punto de emisión es una propuesta pendiente de validación tributaria. El 001-100 sigue siendo del Facturador SRI.",
+      firma: await estadoFirma(this.env),
+      formasPago: FORMAS_PAGO,
+    };
+  }
+}
+
+// ---------------- Interfaz web ----------------
+
+function noAutorizado(): Response {
+  return new Response("Acceso restringido.", { status: 403, headers: { "Cache-Control": "no-store" } });
+}
+
+function mismoOrigen(req: Request): boolean {
+  const origen = req.headers.get("Origin");
+  return !!origen && origen === new URL(req.url).origin;
+}
+
+async function panel(env: Env, nonce: string): Promise<Response> {
+  const sol = (await listarSolicitudes(env, undefined, 30)) as { id: string; estado: string; total_centavos: number; identificacion: string; creado_en: string }[];
+  const firma = await estadoFirma(env);
+  const lista = sol.length
+    ? sol.map((s) => `<div class="fila lista"><a class="k" href="/solicitud/${e(s.id)}">${e(s.id)}<br><span class="chip">${e(s.estado)}</span></a><span class="v">$${formato(s.total_centavos)}<br><small>${e(horaLegible(s.creado_en))}</small></span></div>`).join("")
+    : `<p class="nota">Aún no hay solicitudes.</p>`;
+  return pagina("Panel", `
+<div class="banda info">PANEL PRIVADO</div>
+<div class="tarjeta"><h2>Sistema</h2>${filas({
+    "Ambiente SRI": "PRUEBAS",
+    "Producción": "Deshabilitada",
+    "Firma electrónica": firma.cargada ? `Cargada (${firma.titular})` : "No cargada",
+  })}</div>
+<div class="tarjeta"><h2>Solicitudes recientes</h2>${lista}</div>
+<form method="post" action="/respaldos"><button class="btn btn-sec">Crear respaldo cifrado ahora</button></form>
+<a class="btn btn-sec" href="/respaldos">Ver respaldos</a>
+<a class="btn btn-sec" href="/exportar">Exportar todos los datos (JSON)</a>`, nonce);
+}
+
+async function vistaSolicitud(env: Env, id: string, nonce: string): Promise<Response> {
+  const s = await obtenerSolicitud(env, id);
+  if (!s) return new Response("No existe.", { status: 404 });
+  const emisor = emisorDe(env);
+  const datos = JSON.parse(s.datos_json) as DatosFactura;
+  const est = NOMBRE_ESTADO[s.estado] ?? { t: s.estado, c: "info" };
+  const enCurso = ["APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO"].includes(s.estado);
+  const resultado: Record<string, string> = {};
+  if (s.secuencial) resultado["Número de factura"] = numeroFactura(emisor, s.secuencial);
+  if (s.clave_acceso) resultado["Clave de acceso"] = s.clave_acceso;
+  if (s.numero_autorizacion) resultado["Número de autorización"] = s.numero_autorizacion;
+  if (s.fecha_autorizacion) resultado["Fecha de autorización"] = s.fecha_autorizacion;
+  if (s.motivo) resultado["Motivo indicado"] = s.motivo;
+  if (s.ultimo_error && s.estado !== "AUTORIZADA") resultado["Detalle"] = s.ultimo_error.slice(0, 500);
+  const docs = s.estado === "AUTORIZADA"
+    ? `<a class="btn btn-aprobar" href="/documento/${e(s.clave_acceso!)}/pdf">Descargar RIDE (PDF)</a><a class="btn btn-sec" href="/documento/${e(s.clave_acceso!)}/xml">Descargar XML autorizado</a>`
+    : "";
+  return pagina("Estado de la factura", `
+<div class="banda ${est.c}">${e(est.t)}</div>
+${Object.keys(resultado).length ? `<div class="tarjeta"><h2>Resultado</h2>${filas(resultado)}</div>` : ""}
+${docs}
+<div class="tarjeta"><h2>Datos</h2>${filas(previsualizacion(emisor, datos))}</div>
+<p class="nota">Solicitud ${e(s.id)}${enCurso ? " · Esta página se actualiza sola" : ""}</p>
+<a class="btn btn-sec" href="/">Ir al panel</a>`, nonce, { refrescar: enCurso ? 5 : undefined });
+}
+
+async function documento(env: Env, clave: string, tipo: string): Promise<Response> {
+  if (!/^\d{49}$/.test(clave) || !["pdf", "xml"].includes(tipo)) return new Response("No existe.", { status: 404 });
+  const d = await env.DB.prepare("SELECT ruta, contenido FROM documentos WHERE clave_acceso=? AND tipo=?").bind(clave, tipo).first<{ ruta: string; contenido: ArrayBuffer }>();
+  if (!d) return new Response("No existe.", { status: 404 });
+  const nombre = d.ruta.split("/").pop()!;
+  return new Response(aBytes(d.contenido), {
+    headers: {
+      "Content-Type": tipo === "pdf" ? "application/pdf" : "application/xml; charset=utf-8",
+      "Content-Disposition": `inline; filename="${nombre}"`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+async function vistaFirma(env: Env, nonce: string, mensaje?: string): Promise<Response> {
+  const f = await estadoFirma(env);
+  const habilitada = env.PERMITIR_CARGA_FIRMA === "si";
+  return pagina("Firma electrónica", `
+<div class="banda info">FIRMA ELECTRÓNICA</div>
+${mensaje ? `<div class="banda pendiente">${e(mensaje)}</div>` : ""}
+<div class="tarjeta">${filas({ "Estado": f.cargada ? `Cargada (${f.titular})` : "No cargada", "Válida hasta": f.validoHasta ? horaLegible(f.validoHasta) : "—" })}</div>
+${habilitada ? `<form method="post" enctype="multipart/form-data" class="tarjeta">
+<h2>Cargar archivo .p12</h2><p class="nota">El archivo y la contraseña se cifran y no se pueden volver a leer ni descargar.</p>
+<input type="file" name="p12" accept=".p12,.pfx,application/x-pkcs12" required><br><br>
+<input type="password" name="clave" autocomplete="off" placeholder="Contraseña de la firma" required style="width:100%;padding:12px;border-radius:12px">
+<button class="btn btn-aprobar">Cargar firma</button></form>`
+    : `<p class="nota">La carga de la firma está deshabilitada en esta fase.</p>`}
+<a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+}
+
+export default {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(req.url);
+    const nonce = aleatorioBase64Url(16);
+    const yo = await verificarAcceso(req, env);
+    if (!yo) return noAutorizado();
+    const actor = `xavier:${yo.email}`;
+    const ruta = url.pathname;
+
+    if (req.method === "POST" && !mismoOrigen(req)) return noAutorizado();
+
+    if (ruta === "/" && req.method === "GET") return panel(env, nonce);
+
+    let m = /^\/aprobar\/([A-Za-z0-9-]+)$/.exec(ruta);
+    if (m && req.method === "GET") {
+      const s = await obtenerSolicitud(env, m[1]);
+      if (!s) return new Response("No existe.", { status: 404 });
+      if (s.estado !== "PENDIENTE") return Response.redirect(`${url.origin}/solicitud/${s.id}`, 303);
+      const datos = JSON.parse(s.datos_json) as DatosFactura;
+      const duplicados = await posiblesDuplicados(env, s.identificacion, s.total_centavos, s.campo_valor, s.id);
+      // Abrir el enlace nunca emite: solo muestra la previsualización.
+      return vistaAprobacion({ id: s.id, version: s.version_hash, datos: previsualizacion(emisorDe(env), datos), expira: s.token_expira!, duplicados, nonce });
+    }
+    if (m && req.method === "POST") {
+      const f = await req.formData();
+      const decision = String(f.get("decision") ?? "") as Decision;
+      if (!["aprobar", "corregir", "cancelar"].includes(decision)) return new Response("Decisión inválida.", { status: 400 });
+      const r = await decidir(env, m[1], String(f.get("token") ?? ""), String(f.get("version") ?? ""), decision, actor, String(f.get("motivo") ?? "") || undefined);
+      if (!r.ok) return pagina("No se pudo registrar", `<div class="banda mal">${e(r.error)}</div><a class="btn btn-sec" href="/solicitud/${e(m[1])}">Ver solicitud</a>`, nonce);
+      if (decision === "aprobar") ctx.waitUntil(procesar(env, m[1]));
+      return Response.redirect(`${url.origin}/solicitud/${m[1]}`, 303);
+    }
+
+    m = /^\/solicitud\/([A-Za-z0-9-]+)$/.exec(ruta);
+    if (m && req.method === "GET") return vistaSolicitud(env, m[1], nonce);
+
+    m = /^\/documento\/(\d{49})\/(pdf|xml)$/.exec(ruta);
+    if (m && req.method === "GET") {
+      await auditar(env, actor, "documento_descargado", null, { clave: m[1], tipo: m[2] });
+      return documento(env, m[1], m[2]);
+    }
+
+    if (ruta === "/exportar" && req.method === "GET") {
+      await auditar(env, actor, "exportacion_completa");
+      return new Response(JSON.stringify(await exportarTodo(env), null, 1), {
+        headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="kings-riders-exportacion.json"`, "Cache-Control": "no-store" },
+      });
+    }
+    if (ruta === "/respaldos" && req.method === "POST") {
+      const r = await crearRespaldo(env);
+      await auditar(env, actor, "respaldo_manual", null, r);
+      return Response.redirect(`${url.origin}/respaldos`, 303);
+    }
+    if (ruta === "/respaldos" && req.method === "GET") {
+      const r = (await env.DB.prepare("SELECT id, creado_en, bytes, sha256 FROM respaldos ORDER BY creado_en DESC").all<{ id: string; creado_en: string; bytes: number; sha256: string }>()).results;
+      return pagina("Respaldos", `<div class="banda info">RESPALDOS CIFRADOS</div><div class="tarjeta">${
+        r.map((x) => `<div class="fila"><a class="k" href="/respaldos/${e(x.id)}">${e(horaLegible(x.creado_en))}</a><span class="v">${Math.ceil(x.bytes / 1024)} KB</span></div>`).join("") || "<p class='nota'>Sin respaldos todavía.</p>"
+      }</div><p class="nota">Se descifran con scripts/restaurar.mjs y la clave de respaldo que guardas fuera de Cloudflare.</p><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+    }
+    m = /^\/respaldos\/(respaldo-[A-Za-z0-9-]+)$/.exec(ruta);
+    if (m && req.method === "GET") {
+      const b = await env.DB.prepare("SELECT contenido FROM respaldos WHERE id=?").bind(m[1]).first<{ contenido: ArrayBuffer }>();
+      if (!b) return new Response("No existe.", { status: 404 });
+      await auditar(env, actor, "respaldo_descargado", null, { id: m[1] });
+      return new Response(aBytes(b.contenido), { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename="${m[1]}.krs"`, "Cache-Control": "no-store" } });
+    }
+
+    if (ruta === "/diagnostico/sri" && req.method === "GET") {
+      // Comprueba desde Cloudflare la conexión con el ambiente de PRUEBAS del SRI (solo lectura de los WSDL).
+      const res: Record<string, string> = {};
+      for (const s of ["RecepcionComprobantesOffline", "AutorizacionComprobantesOffline"]) {
+        const t0 = Date.now();
+        try {
+          const r = await fetch(`${SRI_PRUEBAS}/${s}?wsdl`, { signal: AbortSignal.timeout(20000) });
+          const txt = await r.text();
+          res[s] = `${r.ok && txt.includes("definitions") ? "OK" : "FALLA"} · HTTP ${r.status} · ${Date.now() - t0} ms`;
+        } catch (err) {
+          res[s] = `FALLA · ${(err as Error).message}`;
+        }
+      }
+      return pagina("Diagnóstico SRI", `<div class="banda info">CONEXIÓN CON EL SRI (PRUEBAS)</div><div class="tarjeta">${filas(res)}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+    }
+    if (ruta === "/firma" && req.method === "GET") return vistaFirma(env, nonce);
+    if (ruta === "/firma" && req.method === "POST") {
+      try {
+        const f = await req.formData();
+        const archivo = f.get("p12") as unknown as File | null;
+        const clave = String(f.get("clave") ?? "");
+        if (!archivo || typeof archivo === "string" || !clave) throw new Error("Falta el archivo o la contraseña.");
+        const r = await cargarFirma(env, new Uint8Array(await archivo.arrayBuffer()), clave);
+        await auditar(env, actor, "firma_cargada", null, { titular: r.titular, validoHasta: r.validoHasta });
+        return vistaFirma(env, nonce, "Firma cargada y verificada.");
+      } catch (err) {
+        // Nunca se registra la contraseña ni el archivo.
+        return vistaFirma(env, nonce, (err as Error).message.includes("deshabilitada") ? (err as Error).message : "No se pudo cargar la firma. Verifica el archivo y la contraseña.");
+      }
+    }
+
+    return new Response("No existe.", { status: 404 });
+  },
+
+  async scheduled(evento: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (evento.cron === "0 8 * * *") ctx.waitUntil(crearRespaldo(env).then((r) => auditar(env, "sistema", "respaldo_diario", null, r)));
+    else ctx.waitUntil(procesarPendientes(env));
+  },
+} satisfies ExportedHandler<Env>;
+
+export type { FormaPago };

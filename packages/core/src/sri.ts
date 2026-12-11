@@ -1,0 +1,137 @@
+/**
+ * Cliente de los servicios web offline del SRI (recepción y autorización).
+ * Solo conoce el ambiente de PRUEBAS. La URL de producción no existe en el código.
+ */
+import { desescapar, etiqueta, etiquetas } from "./xml";
+
+export const SRI_PRUEBAS = "https://celcer.sri.gob.ec/comprobantes-electronicos-ws";
+
+export interface MensajeSri {
+  identificador: string;
+  mensaje: string;
+  informacionAdicional?: string;
+  tipo: string;
+}
+
+export type ResultadoRecepcion =
+  | { estado: "RECIBIDA"; mensajes: MensajeSri[] }
+  | { estado: "DEVUELTA"; mensajes: MensajeSri[]; claveYaRegistrada: boolean; enProcesamiento: boolean };
+
+export type ResultadoAutorizacion =
+  | { estado: "AUTORIZADO"; numeroAutorizacion: string; fechaAutorizacion: string; ambiente: string; comprobante: string; xmlAutorizado: string; mensajes: MensajeSri[] }
+  | { estado: "NO AUTORIZADO"; fechaAutorizacion?: string; mensajes: MensajeSri[] }
+  | { estado: "EN PROCESAMIENTO" | "SIN RESPUESTA"; mensajes: MensajeSri[] };
+
+/** Error de red o respuesta ilegible: el estado del comprobante queda INCIERTO y se debe consultar antes de reenviar. */
+export class ErrorConexionSri extends Error {}
+
+export function resolverBaseUrl(opciones?: { baseUrl?: string; entorno?: string }): string {
+  const url = opciones?.baseUrl;
+  if (!url) return SRI_PRUEBAS;
+  const host = new URL(url).hostname;
+  if (host === "cel.sri.gob.ec" || host.endsWith(".sri.gob.ec") && host !== "celcer.sri.gob.ec") {
+    throw new Error("Producción deshabilitada: solo se permite el ambiente de pruebas del SRI.");
+  }
+  if (opciones?.entorno !== "local" || !["localhost", "127.0.0.1"].includes(host)) {
+    throw new Error("Solo se permite cambiar la URL del SRI hacia un simulador local.");
+  }
+  return url.replace(/\/$/, "");
+}
+
+function mensajes(xml: string): MensajeSri[] {
+  return etiquetas(xml, "mensaje")
+    .filter((m) => m.includes("<identificador>"))
+    .map((m) => ({
+      identificador: etiqueta(m, "identificador") ?? "",
+      mensaje: desescapar(etiqueta(m.replace(/^[\s\S]*?<\/identificador>/, ""), "mensaje") ?? ""),
+      informacionAdicional: etiqueta(m, "informacionAdicional") ? desescapar(etiqueta(m, "informacionAdicional")!) : undefined,
+      tipo: etiqueta(m, "tipo") ?? "",
+    }));
+}
+
+async function soap(url: string, cuerpo: string, fetcher: typeof fetch, timeoutMs: number): Promise<string> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetcher(url, {
+      method: "POST",
+      headers: { "Content-Type": "text/xml; charset=utf-8", SOAPAction: "" },
+      body: cuerpo,
+      signal: ctrl.signal,
+    });
+    const texto = await r.text();
+    if (!r.ok && !texto.includes("Envelope")) throw new ErrorConexionSri(`SRI respondió HTTP ${r.status}`);
+    return texto;
+  } catch (e) {
+    if (e instanceof ErrorConexionSri) throw e;
+    throw new ErrorConexionSri(`Sin conexión con el SRI: ${(e as Error).message}`);
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function base64Utf8(s: string): string {
+  const b = new TextEncoder().encode(s);
+  let bin = "";
+  for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+export interface OpcionesSri {
+  baseUrl?: string;
+  entorno?: string;
+  fetcher?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export async function enviarComprobante(xmlFirmado: string, o: OpcionesSri = {}): Promise<ResultadoRecepcion> {
+  const base = resolverBaseUrl(o);
+  if (!xmlFirmado.includes("<ambiente>1</ambiente>")) throw new Error("Producción deshabilitada: el comprobante no es de pruebas.");
+  const cuerpo =
+    `<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ec="http://ec.gob.sri.ws.recepcion">` +
+    `<soapenv:Header/><soapenv:Body><ec:validarComprobante><xml>${base64Utf8(xmlFirmado)}</xml></ec:validarComprobante></soapenv:Body></soapenv:Envelope>`;
+  const resp = await soap(`${base}/RecepcionComprobantesOffline`, cuerpo, o.fetcher ?? fetch, o.timeoutMs ?? 20000);
+  const estado = etiqueta(resp, "estado");
+  const msgs = mensajes(resp);
+  if (estado === "RECIBIDA") return { estado, mensajes: msgs };
+  if (estado === "DEVUELTA") {
+    return {
+      estado,
+      mensajes: msgs,
+      claveYaRegistrada: msgs.some((m) => m.identificador === "43"),
+      enProcesamiento: msgs.some((m) => m.identificador === "70"),
+    };
+  }
+  throw new ErrorConexionSri("Respuesta de recepción ilegible.");
+}
+
+export async function consultarAutorizacion(claveAcceso: string, o: OpcionesSri = {}): Promise<ResultadoAutorizacion> {
+  const base = resolverBaseUrl(o);
+  const cuerpo =
+    `<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ec="http://ec.gob.sri.ws.autorizacion">` +
+    `<soapenv:Header/><soapenv:Body><ec:autorizacionComprobante><claveAccesoComprobante>${claveAcceso}</claveAccesoComprobante>` +
+    `</ec:autorizacionComprobante></soapenv:Body></soapenv:Envelope>`;
+  const resp = await soap(`${base}/AutorizacionComprobantesOffline`, cuerpo, o.fetcher ?? fetch, o.timeoutMs ?? 20000);
+  if (!resp.includes("RespuestaAutorizacionComprobante")) throw new ErrorConexionSri("Respuesta de autorización ilegible.");
+  const autorizaciones = etiquetas(resp, "autorizacion");
+  if (!autorizaciones.length) return { estado: "SIN RESPUESTA", mensajes: [] };
+  // Si hay varias, prevalece una AUTORIZADO.
+  const a = autorizaciones.find((x) => etiqueta(x, "estado") === "AUTORIZADO") ?? autorizaciones[0];
+  const estado = etiqueta(a, "estado") ?? "";
+  const msgs = mensajes(a);
+  if (estado === "AUTORIZADO") {
+    let comprobante = etiqueta(a, "comprobante") ?? "";
+    const cdata = /^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/.exec(comprobante);
+    comprobante = cdata ? cdata[1] : desescapar(comprobante);
+    const numeroAutorizacion = etiqueta(a, "numeroAutorizacion") ?? claveAcceso;
+    const fechaAutorizacion = etiqueta(a, "fechaAutorizacion") ?? "";
+    const ambiente = etiqueta(a, "ambiente") ?? "";
+    const xmlAutorizado =
+      `<?xml version="1.0" encoding="UTF-8"?><autorizacion><estado>AUTORIZADO</estado>` +
+      `<numeroAutorizacion>${numeroAutorizacion}</numeroAutorizacion><fechaAutorizacion>${fechaAutorizacion}</fechaAutorizacion>` +
+      `<ambiente>${ambiente}</ambiente><comprobante><![CDATA[${comprobante}]]></comprobante><mensajes></mensajes></autorizacion>`;
+    return { estado, numeroAutorizacion, fechaAutorizacion, ambiente, comprobante, xmlAutorizado, mensajes: msgs };
+  }
+  if (estado === "NO AUTORIZADO") return { estado, fechaAutorizacion: etiqueta(a, "fechaAutorizacion"), mensajes: msgs };
+  return { estado: "EN PROCESAMIENTO", mensajes: msgs };
+}

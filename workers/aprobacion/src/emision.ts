@@ -1,0 +1,199 @@
+/**
+ * Decisión de Xavier y emisión. Solo se llega aquí desde la interfaz autenticada (Cloudflare Access),
+ * nunca desde el conector MCP. Cada paso es idempotente: ante un corte de red se consulta el estado
+ * en el SRI antes de reenviar, y nunca se asigna un segundo número a la misma solicitud.
+ */
+import {
+  construirFacturaXml, firmarComprobante, enviarComprobante, consultarAutorizacion, generarRide, numeroFactura, claveDeFactura,
+  ErrorConexionSri, PRODUCCION_HABILITADA, type DatosFactura,
+} from "../../../packages/core/src";
+import type { Env } from "./env";
+import { auditar, emisorDe, obtenerSolicitud, type Solicitud } from "./datos";
+import { obtenerCertificado } from "./firma";
+import { ahoraIso, iguales, sha256Hex } from "./util";
+
+export type Decision = "aprobar" | "corregir" | "cancelar";
+
+export async function decidir(env: Env, id: string, token: string, versionHash: string, decision: Decision, actor: string, motivo?: string) {
+  const s = await obtenerSolicitud(env, id);
+  if (!s) return { ok: false, error: "La solicitud no existe." };
+  if (s.estado !== "PENDIENTE") return { ok: false, error: `Esta solicitud ya no está pendiente (estado: ${s.estado}).` };
+  if (s.token_usado) return { ok: false, error: "Este enlace ya fue utilizado." };
+  if (!s.token_expira || new Date(s.token_expira) < new Date()) {
+    await env.DB.prepare("UPDATE solicitudes SET estado='CADUCADA', token_usado=1, actualizado_en=? WHERE id=? AND estado='PENDIENTE'").bind(ahoraIso(), id).run();
+    await auditar(env, actor, "solicitud_caducada", id);
+    return { ok: false, error: "El enlace caducó. Pide una nueva previsualización." };
+  }
+  if (!s.token_hash || !iguales(await sha256Hex(token), s.token_hash)) return { ok: false, error: "Enlace inválido." };
+  if (!iguales(versionHash, s.version_hash)) return { ok: false, error: "La factura cambió desde que la abriste. Recarga y revisa de nuevo." };
+
+  const nuevoEstado = decision === "aprobar" ? "APROBADA" : decision === "corregir" ? "CORRECCION_SOLICITADA" : "CANCELADA";
+  // Transición atómica y de un solo uso.
+  const r = await env.DB.prepare(
+    `UPDATE solicitudes SET estado=?, token_usado=1, decidido_en=?, actualizado_en=?, motivo=?
+     WHERE id=? AND estado='PENDIENTE' AND token_usado=0 AND token_hash=? AND version_hash=? AND token_expira > ?`,
+  ).bind(nuevoEstado, ahoraIso(), ahoraIso(), motivo?.slice(0, 1000) ?? null, id, s.token_hash, versionHash, ahoraIso()).run();
+  if (r.meta.changes !== 1) return { ok: false, error: "No se pudo registrar la decisión (el enlace ya se usó)." };
+  await auditar(env, actor, `decision_${decision}`, id, { versionHash, motivo: motivo ?? null });
+  return { ok: true, estado: nuevoEstado };
+}
+
+/** Reserva la solicitud para procesarla (evita que el cron y la aprobación trabajen a la vez). */
+async function reservar(env: Env, id: string, segundos = 90): Promise<boolean> {
+  const ahora = new Date();
+  const r = await env.DB.prepare(
+    "UPDATE solicitudes SET proximo_intento=? WHERE id=? AND (proximo_intento IS NULL OR proximo_intento < ?)",
+  ).bind(new Date(ahora.getTime() + segundos * 1000).toISOString(), id, ahora.toISOString()).run();
+  return r.meta.changes === 1;
+}
+
+async function liberar(env: Env, id: string, enSegundos: number) {
+  await env.DB.prepare("UPDATE solicitudes SET proximo_intento=? WHERE id=?").bind(new Date(Date.now() + enSegundos * 1000).toISOString(), id).run();
+}
+
+async function asignarNumeracion(env: Env, s: Solicitud): Promise<Solicitud> {
+  if (s.secuencial !== null) return s;
+  const emisor = emisorDe(env);
+  const serie = `${emisor.estab}-${emisor.ptoEmi}`;
+  const codigo = String(crypto.getRandomValues(new Uint32Array(1))[0] % 100_000_000).padStart(8, "0");
+  await env.DB.prepare("INSERT OR IGNORE INTO secuenciales (serie, siguiente) VALUES (?, 1)").bind(serie).run();
+  // Transacción: incrementa el contador y lo asigna a la solicitud, o no hace nada.
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE secuenciales SET siguiente = siguiente + 1 WHERE serie = ?1
+       AND EXISTS (SELECT 1 FROM solicitudes WHERE id = ?2 AND secuencial IS NULL AND estado = 'APROBADA')`,
+    ).bind(serie, s.id),
+    env.DB.prepare(
+      `UPDATE solicitudes SET serie = ?1, secuencial = (SELECT siguiente - 1 FROM secuenciales WHERE serie = ?1), codigo_numerico = ?3, actualizado_en = ?4
+       WHERE id = ?2 AND secuencial IS NULL AND estado = 'APROBADA'`,
+    ).bind(serie, s.id, codigo, ahoraIso()),
+  ]);
+  const n = (await obtenerSolicitud(env, s.id))!;
+  if (n.secuencial === null) throw new Error("No se pudo asignar el secuencial.");
+  const datos = JSON.parse(n.datos_json) as DatosFactura;
+  const clave = claveDeFactura(emisor, datos, { secuencial: n.secuencial, codigoNumerico: n.codigo_numerico! });
+  await env.DB.prepare("UPDATE solicitudes SET clave_acceso=? WHERE id=? AND clave_acceso IS NULL").bind(clave, s.id).run();
+  await auditar(env, "sistema", "numeracion_asignada", s.id, { numero: numeroFactura(emisor, n.secuencial), clave });
+  return (await obtenerSolicitud(env, s.id))!;
+}
+
+async function firmar(env: Env, s: Solicitud): Promise<Solicitud> {
+  if (s.xml_firmado) return s;
+  const emisor = emisorDe(env);
+  const datos = JSON.parse(s.datos_json) as DatosFactura;
+  const { xml, claveAcceso } = construirFacturaXml(emisor, datos, { secuencial: s.secuencial!, codigoNumerico: s.codigo_numerico! });
+  if (claveAcceso !== s.clave_acceso) throw new Error("Clave de acceso inconsistente.");
+  const firmado = await firmarComprobante(xml, await obtenerCertificado(env));
+  await env.DB.prepare("UPDATE solicitudes SET xml_firmado=?, estado='FIRMADA', actualizado_en=? WHERE id=? AND xml_firmado IS NULL")
+    .bind(firmado, ahoraIso(), s.id).run();
+  await auditar(env, "sistema", "comprobante_firmado", s.id);
+  return (await obtenerSolicitud(env, s.id))!;
+}
+
+function opcionesSri(env: Env) {
+  return env.ENTORNO === "local" && env.SRI_URL_LOCAL ? { baseUrl: env.SRI_URL_LOCAL, entorno: "local" } : {};
+}
+
+async function cambiarEstado(env: Env, id: string, estado: string, error?: string | null, extra: Record<string, string | null> = {}) {
+  const cols = Object.keys(extra);
+  await env.DB.prepare(
+    `UPDATE solicitudes SET estado=?, ultimo_error=?, actualizado_en=?, intentos = intentos + 1${cols.map((c) => `, ${c}=?`).join("")} WHERE id=?`,
+  ).bind(estado, error ?? null, ahoraIso(), ...cols.map((c) => extra[c]), id).run();
+}
+
+async function guardarDocumentos(env: Env, s: Solicitud, xmlAutorizado: string, numeroAut: string, fechaAut: string) {
+  const emisor = emisorDe(env);
+  const datos = JSON.parse(s.datos_json) as DatosFactura;
+  const numero = numeroFactura(emisor, s.secuencial!);
+  const [dd, mm, aaaa] = datos.fechaEmision.split("/");
+  void dd;
+  const ruta = `${aaaa}/${mm}/${s.identificacion}/${numero}`;
+  const pdf = await generarRide({ emisor, factura: datos, numero, claveAcceso: s.clave_acceso!, numeroAutorizacion: numeroAut, fechaAutorizacion: fechaAut, ambiente: "PRUEBAS" });
+  const xmlBytes = new TextEncoder().encode(xmlAutorizado);
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
+      .bind(s.clave_acceso, "xml", `${ruta}.xml`, xmlBytes, await sha256Hex(xmlBytes), ahoraIso()),
+    env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
+      .bind(s.clave_acceso, "pdf", `${ruta}.pdf`, pdf, await sha256Hex(pdf), ahoraIso()),
+  ]);
+}
+
+/** Avanza la solicitud tanto como sea posible. Seguro de llamar varias veces. */
+export async function procesar(env: Env, id: string): Promise<Solicitud | null> {
+  if (PRODUCCION_HABILITADA as boolean) throw new Error("Configuración inesperada: producción no debe estar habilitada en esta fase.");
+  let s = await obtenerSolicitud(env, id);
+  if (!s || !["APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO"].includes(s.estado)) return s;
+  if (!(await reservar(env, id))) return s;
+  try {
+    s = await asignarNumeracion(env, s);
+    s = await firmar(env, s);
+    const sri = opcionesSri(env);
+
+    // Si hubo un intento previo, primero se consulta: jamás se reenvía a ciegas.
+    if (s.estado !== "FIRMADA" || s.intentos > 0) {
+      const a = await consultarAutorizacion(s.clave_acceso!, sri);
+      if (a.estado === "AUTORIZADO") return await finalizar(env, s, a.xmlAutorizado, a.numeroAutorizacion, a.fechaAutorizacion);
+      if (a.estado === "NO AUTORIZADO") {
+        await cambiarEstado(env, id, "NO_AUTORIZADA", JSON.stringify(a.mensajes));
+        await auditar(env, "sistema", "no_autorizada", id, a.mensajes);
+        return obtenerSolicitud(env, id);
+      }
+      if (a.estado === "EN PROCESAMIENTO" || s.estado === "RECIBIDA") {
+        await liberar(env, id, 60);
+        return obtenerSolicitud(env, id);
+      }
+      // SIN RESPUESTA: el SRI no tiene el comprobante, se puede enviar el MISMO XML (misma clave).
+    }
+
+    await cambiarEstado(env, id, "ENVIADA");
+    const r = await enviarComprobante(s.xml_firmado!, sri);
+    if (r.estado === "DEVUELTA" && !r.claveYaRegistrada && !r.enProcesamiento) {
+      await cambiarEstado(env, id, "DEVUELTA", JSON.stringify(r.mensajes));
+      await auditar(env, "sistema", "devuelta", id, r.mensajes);
+      return obtenerSolicitud(env, id);
+    }
+    await cambiarEstado(env, id, "RECIBIDA");
+    await auditar(env, "sistema", "recibida", id);
+
+    await new Promise((res) => setTimeout(res, 2500));
+    const a = await consultarAutorizacion(s.clave_acceso!, sri);
+    if (a.estado === "AUTORIZADO") return await finalizar(env, s, a.xmlAutorizado, a.numeroAutorizacion, a.fechaAutorizacion);
+    if (a.estado === "NO AUTORIZADO") {
+      await cambiarEstado(env, id, "NO_AUTORIZADA", JSON.stringify(a.mensajes));
+      await auditar(env, "sistema", "no_autorizada", id, a.mensajes);
+      return obtenerSolicitud(env, id);
+    }
+    await liberar(env, id, 30);
+    return obtenerSolicitud(env, id);
+  } catch (e) {
+    const msg = (e as Error).message;
+    if (e instanceof ErrorConexionSri) {
+      await cambiarEstado(env, id, "INCIERTO", msg);
+      await auditar(env, "sistema", "estado_incierto", id, { error: msg });
+      await liberar(env, id, 120);
+    } else {
+      await env.DB.prepare("UPDATE solicitudes SET ultimo_error=?, actualizado_en=? WHERE id=?").bind(msg, ahoraIso(), id).run();
+      await auditar(env, "sistema", "error_proceso", id, { error: msg });
+      await liberar(env, id, 300);
+    }
+    return obtenerSolicitud(env, id);
+  }
+}
+
+async function finalizar(env: Env, s: Solicitud, xml: string, numeroAut: string, fechaAut: string) {
+  await guardarDocumentos(env, s, xml, numeroAut, fechaAut);
+  await cambiarEstado(env, s.id, "AUTORIZADA", null, { numero_autorizacion: numeroAut, fecha_autorizacion: fechaAut });
+  await auditar(env, "sistema", "autorizada", s.id, { numeroAutorizacion: numeroAut, fechaAutorizacion: fechaAut });
+  return obtenerSolicitud(env, s.id);
+}
+
+/** Tarea periódica: continúa solicitudes aprobadas que quedaron a medias. */
+export async function procesarPendientes(env: Env) {
+  const r = await env.DB.prepare(
+    `SELECT id FROM solicitudes WHERE estado IN ('APROBADA','FIRMADA','ENVIADA','RECIBIDA','INCIERTO')
+     AND (proximo_intento IS NULL OR proximo_intento < ?) ORDER BY creado_en LIMIT 10`,
+  ).bind(ahoraIso()).all<{ id: string }>();
+  for (const { id } of r.results) await procesar(env, id);
+  await env.DB.prepare("UPDATE solicitudes SET estado='CADUCADA', token_usado=1, actualizado_en=? WHERE estado='PENDIENTE' AND token_expira < ?")
+    .bind(ahoraIso(), ahoraIso()).run();
+}

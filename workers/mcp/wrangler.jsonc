@@ -1,0 +1,17 @@
+// Conector MCP para Claude. Sin base de datos, sin secretos, sin firma.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "kr-secretaria-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "vars": { "ENTORNO": "nube" },
+  "services": [
+    { "binding": "SECRETARIA", "service": "kr-aprobacion", "entrypoint": "SecretariaAPI" }
+  ],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
+}
