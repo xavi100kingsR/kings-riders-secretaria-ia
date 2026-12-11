@@ -1,9 +1,14 @@
-/** RIDE (Representación Impresa del Documento Electrónico) en PDF, generado desde los datos autorizados. */
-import { PDFDocument, StandardFonts, rgb, degrees, type PDFFont, type PDFPage } from "pdf-lib";
+/**
+ * RIDE (Representación Impresa del Documento Electrónico) de factura, siguiendo el modelo del Anexo 2 de la
+ * Ficha técnica SRI offline: emisor, recuadro con RUC/FACTURA/No./autorización/ambiente/emisión/clave de acceso,
+ * comprador, detalle, información adicional, forma de pago y totales. Código de barras de la clave (opcional, 9.20).
+ * Identidad Kings Riders: negro, amarillo y blanco.
+ */
 import { code128 } from "./code128";
 import { calcularTotales, FORMAS_PAGO, SERVICIO_ENSENANZA, type DatosFactura, type Emisor } from "./factura";
 import { formato } from "./dinero";
 import { NOMBRE_TIPO, detectarTipo, normalizarIdentificacion } from "./identificacion";
+import { PdfSimple, type Color } from "./pdf";
 
 export interface DatosRide {
   emisor: Emisor;
@@ -15,155 +20,196 @@ export interface DatosRide {
   ambiente: "PRUEBAS" | "PRODUCCIÓN";
 }
 
-const NEGRO = rgb(0.1, 0.1, 0.12);
-const GRIS = rgb(0.45, 0.45, 0.5);
-const LINEA = rgb(0.8, 0.8, 0.84);
+const NEGRO: Color = [0.04, 0.04, 0.05];
+const AMARILLO: Color = [1, 0.82, 0];
+const BLANCO: Color = [1, 1, 1];
+const GRIS: Color = [0.42, 0.42, 0.46];
+const LINEA: Color = [0.82, 0.82, 0.85];
+const FONDO: Color = [0.965, 0.965, 0.97];
 
-/** Sustituye caracteres que la fuente estándar (WinAnsi) no puede dibujar. */
-function seguro(s: string): string {
-  return s.replace(/[^\x20-\x7E -ÿ–—‘’“”…€]/g, "?");
-}
-
-function envolver(texto: string, fuente: PDFFont, tam: number, ancho: number): string[] {
-  const palabras = seguro(texto).split(/\s+/);
-  const lineas: string[] = [];
-  let actual = "";
-  for (const p of palabras) {
-    const prueba = actual ? `${actual} ${p}` : p;
-    if (fuente.widthOfTextAtSize(prueba, tam) > ancho && actual) {
-      lineas.push(actual);
-      actual = p;
-    } else actual = prueba;
-  }
-  if (actual) lineas.push(actual);
-  return lineas;
+function fechaHoraLegible(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(iso);
+  return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}:${m[6]}` : iso;
 }
 
 export async function generarRide(d: DatosRide): Promise<Uint8Array> {
-  const pdf = await PDFDocument.create();
-  pdf.setTitle(`Factura ${d.numero}`);
-  pdf.setAuthor(seguro(d.emisor.nombreComercial));
-  pdf.setProducer("Kings Riders Secretaría IA");
-  const page: PDFPage = pdf.addPage([595.28, 841.89]); // A4
-  const f = await pdf.embedFont(StandardFonts.Helvetica);
-  const fb = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const M = 36;
-  const W = page.getWidth() - 2 * M;
+  return generarRideSync(d);
+}
 
-  const texto = (s: string, x: number, y: number, tam = 9, fuente = f, color = NEGRO) =>
-    page.drawText(seguro(s), { x, y, size: tam, font: fuente, color });
-  const caja = (x: number, y: number, w: number, h: number) =>
-    page.drawRectangle({ x, y, width: w, height: h, borderColor: LINEA, borderWidth: 0.8, color: rgb(1, 1, 1), opacity: 0 });
+export function generarRideSync(d: DatosRide): Uint8Array {
+  const pdf = new PdfSimple();
+  const M = 32;
+  const W = pdf.ancho - 2 * M;
+  const t = calcularTotales(d.factura);
 
   if (d.ambiente === "PRUEBAS") {
-    page.drawText("PRUEBAS - SIN VALIDEZ TRIBUTARIA", {
-      x: 75, y: 230, size: 34, font: fb, color: rgb(0.85, 0.2, 0.2), opacity: 0.15, rotate: degrees(40),
-    });
+    pdf.texto("AMBIENTE DE PRUEBAS - SIN VALIDEZ TRIBUTARIA", 70, 70, 28, { negrita: true, color: [0.96, 0.9, 0.9], rotar: 35 });
   }
 
-  // Emisor (izquierda)
-  let y = 800;
-  const colIzq = W * 0.48;
-  caja(M, 610, colIzq, 205);
-  texto(d.emisor.nombreComercial, M + 10, y - 5, 15, fb);
-  y -= 28;
-  for (const l of envolver(d.emisor.razonSocial, fb, 9, colIzq - 20)) { texto(l, M + 10, y, 9, fb); y -= 12; }
-  y -= 6;
-  const filaEmisor = (et: string, val: string) => {
-    texto(et, M + 10, y, 7.5, fb, GRIS); y -= 10;
-    for (const l of envolver(val, f, 8.5, colIzq - 20)) { texto(l, M + 10, y, 8.5); y -= 11; }
-    y -= 3;
-  };
-  filaEmisor("Dirección matriz", d.emisor.dirMatriz);
-  filaEmisor("Dirección establecimiento", d.emisor.dirEstablecimiento);
-  filaEmisor("Obligado a llevar contabilidad", d.emisor.obligadoContabilidad);
-  if (d.emisor.contribuyenteRimpe) filaEmisor("Régimen", d.emisor.contribuyenteRimpe);
-  if (d.emisor.contribuyenteEspecial) filaEmisor("Contribuyente especial Nro.", d.emisor.contribuyenteEspecial);
+  // Encabezado de marca
+  pdf.rect(0, 772, pdf.ancho, 70, { relleno: NEGRO });
+  pdf.rect(0, 768, pdf.ancho, 4, { relleno: AMARILLO });
+  pdf.poligono([[M, 794], [M - 2, 814], [M + 8, 806], [M + 15, 818], [M + 22, 806], [M + 32, 814], [M + 30, 794]], AMARILLO);
+  pdf.rect(M - 1, 788, 32, 3.5, { relleno: AMARILLO });
+  pdf.texto(d.emisor.nombreComercial, M + 42, 804, 16, { negrita: true, color: BLANCO });
+  pdf.texto("FACTURA ELECTRÓNICA", M + 42, 789, 8.5, { negrita: true, color: AMARILLO });
+  pdf.texto("FACTURA", pdf.ancho - M, 806, 18, { negrita: true, color: AMARILLO, alinear: "der" });
+  pdf.texto(`No. ${d.numero}`, pdf.ancho - M, 789, 11, { negrita: true, color: BLANCO, alinear: "der" });
 
-  // Datos del comprobante (derecha)
-  const xd = M + colIzq + 10;
-  const wd = W - colIzq - 10;
-  caja(xd, 610, wd, 205);
-  y = 795;
-  texto(`R.U.C.: ${d.emisor.ruc}`, xd + 10, y, 11, fb); y -= 20;
-  texto("FACTURA", xd + 10, y, 14, fb); y -= 16;
-  texto(`No. ${d.numero}`, xd + 10, y, 11, fb); y -= 18;
-  texto("NÚMERO DE AUTORIZACIÓN", xd + 10, y, 7.5, fb, GRIS); y -= 11;
-  texto(d.numeroAutorizacion, xd + 10, y, 7.2); y -= 15;
-  texto("FECHA Y HORA DE AUTORIZACIÓN", xd + 10, y, 7.5, fb, GRIS); y -= 11;
-  texto(d.fechaAutorizacion, xd + 10, y, 8.5); y -= 15;
-  texto(`AMBIENTE: ${d.ambiente}     EMISIÓN: NORMAL`, xd + 10, y, 8.5, fb); y -= 15;
-  texto("CLAVE DE ACCESO", xd + 10, y, 7.5, fb, GRIS); y -= 34;
+  // Recuadro del emisor (izquierda)
+  const altoCaja = 200;
+  const yCaja = 552;
+  const wIzq = W * 0.47;
+  pdf.rect(M, yCaja, wIzq, altoCaja, { borde: LINEA, radio: 6 });
+  let y = yCaja + altoCaja - 22;
+  for (const l of pdf.envolver(d.emisor.razonSocial, 10.5, wIzq - 24, true)) { pdf.texto(l, M + 12, y, 10.5, { negrita: true }); y -= 13; }
+  if (d.emisor.nombreComercial) { pdf.texto(d.emisor.nombreComercial, M + 12, y, 9, { color: GRIS }); y -= 16; }
+  const filaE = (et: string, val: string) => {
+    pdf.texto(et, M + 12, y, 7, { negrita: true, color: GRIS }); y -= 10;
+    for (const l of pdf.envolver(val, 8.5, wIzq - 24)) { pdf.texto(l, M + 12, y, 8.5); y -= 10.5; }
+    y -= 4;
+  };
+  filaE("DIRECCIÓN MATRIZ", d.emisor.dirMatriz);
+  filaE("DIRECCIÓN ESTABLECIMIENTO", d.emisor.dirEstablecimiento);
+  if (d.emisor.contribuyenteEspecial) filaE("CONTRIBUYENTE ESPECIAL NRO.", d.emisor.contribuyenteEspecial);
+  filaE("OBLIGADO A LLEVAR CONTABILIDAD", d.emisor.obligadoContabilidad);
+  if (d.emisor.contribuyenteRimpe) filaE("RÉGIMEN", d.emisor.contribuyenteRimpe);
+  if (d.emisor.agenteRetencion) filaE("AGENTE DE RETENCIÓN RESOLUCIÓN NO.", d.emisor.agenteRetencion);
+
+  // Recuadro tributario (derecha)
+  const xd = M + wIzq + 10;
+  const wd = W - wIzq - 10;
+  pdf.rect(xd, yCaja, wd, altoCaja, { borde: LINEA, radio: 6 });
+  pdf.rect(xd + 6, yCaja + altoCaja - 3, wd - 12, 3, { relleno: AMARILLO });
+  y = yCaja + altoCaja - 22;
+  pdf.texto("R.U.C.:", xd + 12, y, 9, { negrita: true, color: GRIS });
+  pdf.texto(d.emisor.ruc, xd + 48, y, 11, { negrita: true });
+  y -= 18;
+  pdf.texto("FACTURA", xd + 12, y, 13, { negrita: true });
+  pdf.texto(`No. ${d.numero}`, xd + wd - 12, y, 11, { negrita: true, alinear: "der" });
+  y -= 18;
+  const filaD = (et: string, val: string, tam = 8.5) => {
+    pdf.texto(et, xd + 12, y, 7, { negrita: true, color: GRIS }); y -= 10;
+    pdf.texto(val, xd + 12, y, tam); y -= 13;
+  };
+  filaD("NÚMERO DE AUTORIZACIÓN", d.numeroAutorizacion, 7.4);
+  filaD("FECHA Y HORA DE AUTORIZACIÓN", fechaHoraLegible(d.fechaAutorizacion));
+  pdf.texto("AMBIENTE:", xd + 12, y, 7, { negrita: true, color: GRIS });
+  pdf.texto(d.ambiente, xd + 56, y, 8.5, { negrita: true });
+  pdf.texto("EMISIÓN:", xd + 140, y, 7, { negrita: true, color: GRIS });
+  pdf.texto("NORMAL", xd + 178, y, 8.5, { negrita: true });
+  y -= 16;
+  pdf.texto("CLAVE DE ACCESO", xd + 12, y, 7, { negrita: true, color: GRIS });
+  y -= 34;
   const barras = code128(d.claveAcceso);
   const modulos = barras.reduce((a, b) => a + b, 0);
-  const anchoMod = (wd - 20) / modulos;
-  let bx = xd + 10;
+  const mod = (wd - 24) / modulos;
+  let bx = xd + 12;
   barras.forEach((w, i) => {
-    if (i % 2 === 0) page.drawRectangle({ x: bx, y, width: w * anchoMod, height: 30, color: NEGRO });
-    bx += w * anchoMod;
+    if (i % 2 === 0) pdf.rect(bx, y, w * mod, 30, { relleno: NEGRO });
+    bx += w * mod;
   });
   y -= 10;
-  texto(d.claveAcceso, xd + 10, y, 6.6);
+  pdf.texto(d.claveAcceso, xd + wd / 2, y, 7.2, { alinear: "centro" });
 
   // Comprador
   const id = normalizarIdentificacion(d.factura.comprador.identificacion);
   const tipo = d.factura.comprador.tipo ?? detectarTipo(id) ?? "05";
-  caja(M, 530, W, 70);
-  y = 584;
-  texto("Razón social / Nombres y apellidos:", M + 10, y, 8, fb); texto(d.factura.comprador.razonSocial, M + 170, y, 8.5); y -= 14;
-  texto(`${NOMBRE_TIPO[tipo]}:`, M + 10, y, 8, fb); texto(id, M + 170, y, 8.5);
-  texto("Fecha de emisión:", M + 330, y, 8, fb); texto(d.factura.fechaEmision, M + 420, y, 8.5); y -= 14;
-  texto("Dirección:", M + 10, y, 8, fb); texto(d.factura.comprador.direccion.slice(0, 95), M + 170, y, 8.5); y -= 14;
-  texto("Guía de remisión:", M + 10, y, 8, fb); texto("—", M + 170, y, 8.5);
+  const yComp = 470;
+  pdf.rect(M, yComp, W, 70, { relleno: FONDO, radio: 6 });
+  y = yComp + 54;
+  const c1 = M + 12, c2 = M + 178, c3 = M + 350, c4 = M + 440;
+  pdf.texto("Razón Social / Nombres y Apellidos:", c1, y, 8, { negrita: true });
+  pdf.texto(d.factura.comprador.razonSocial, c2, y, 8.5);
+  y -= 15;
+  pdf.texto(`Identificación (${NOMBRE_TIPO[tipo]}):`, c1, y, 8, { negrita: true });
+  pdf.texto(id, c2, y, 8.5);
+  pdf.texto("Fecha de Emisión:", c3, y, 8, { negrita: true });
+  pdf.texto(d.factura.fechaEmision, c4, y, 8.5);
+  y -= 15;
+  pdf.texto("Dirección:", c1, y, 8, { negrita: true });
+  pdf.texto(pdf.envolver(d.factura.comprador.direccion, 8.5, c3 - c2 - 10)[0], c2, y, 8.5);
+  pdf.texto("Guía de Remisión:", c3, y, 8, { negrita: true });
+  pdf.texto("—", c4, y, 8.5);
 
   // Detalle
-  const t = calcularTotales(d.factura);
-  const cols = [
-    { t: "Cód. principal", w: 70 }, { t: "Cant.", w: 40 }, { t: "Descripción", w: 205 },
-    { t: "Precio unitario", w: 70 }, { t: "Descuento", w: 65 }, { t: "Precio total", w: W - 450 },
+  const cols: { t: string; w: number; der?: boolean }[] = [
+    { t: "Cod. Principal", w: 62 }, { t: "Cod. Auxiliar", w: 58 }, { t: "Cant.", w: 38, der: true }, { t: "Descripción", w: 170 },
+    { t: "Precio Unitario", w: 70, der: true }, { t: "Descuento", w: 60, der: true }, { t: "Precio Total", w: W - 458, der: true },
   ];
-  y = 505;
-  page.drawRectangle({ x: M, y: y - 5, width: W, height: 18, color: rgb(0.93, 0.93, 0.95) });
-  let cx = M + 6;
-  for (const c of cols) { texto(c.t, cx, y, 7.5, fb); cx += c.w; }
-  y -= 20;
-  const fila = [SERVICIO_ENSENANZA.codigoPrincipal, "1", SERVICIO_ENSENANZA.descripcion, formato(t.subtotal), formato(t.descuento), formato(t.baseIva0)];
-  cx = M + 6;
-  fila.forEach((v, i) => { texto(v, cx, y, 8.5); cx += cols[i].w; });
-  page.drawLine({ start: { x: M, y: y - 8 }, end: { x: M + W, y: y - 8 }, color: LINEA, thickness: 0.8 });
+  y = 440;
+  pdf.rect(M, y - 6, W, 20, { relleno: NEGRO, radio: 4 });
+  let cx = M;
+  for (const c of cols) {
+    pdf.texto(c.t, c.der ? cx + c.w - 6 : cx + 6, y, 7.5, { negrita: true, color: BLANCO, alinear: c.der ? "der" : "izq" });
+    cx += c.w;
+  }
+  y -= 22;
+  const fila = [SERVICIO_ENSENANZA.codigoPrincipal, "", "1.00", SERVICIO_ENSENANZA.descripcion, formato(t.subtotal), formato(t.descuento), formato(t.baseIva0)];
+  cx = M;
+  fila.forEach((v, i) => {
+    pdf.texto(v, cols[i].der ? cx + cols[i].w - 6 : cx + 6, y, 8.5, { alinear: cols[i].der ? "der" : "izq" });
+    cx += cols[i].w;
+  });
+  pdf.linea(M, y - 8, M + W, y - 8, LINEA);
 
-  // Información adicional y forma de pago (izquierda) + totales (derecha)
-  const yBloque = 440;
-  const wIzq = W * 0.55;
-  caja(M, yBloque - 120, wIzq, 120);
+  // Información adicional y forma de pago (izquierda)
+  const yBloque = 384;
+  const wInfo = W * 0.55;
+  const lineasAdic = pdf.envolver(d.factura.campoAdicionalValor, 8.5, wInfo - 24);
+  const altoInfo = 40 + lineasAdic.length * 10.5 + (d.emisor.rucProveedorSistema ? 22 : 0) + (d.factura.comprador.correo ? 22 : 0);
+  pdf.rect(M, yBloque - altoInfo, wInfo, altoInfo, { borde: LINEA, radio: 6 });
   y = yBloque - 16;
-  texto("Información adicional", M + 10, y, 9, fb); y -= 16;
-  texto(`${d.factura.campoAdicionalNombre}:`, M + 10, y, 8, fb); y -= 11;
-  for (const l of envolver(d.factura.campoAdicionalValor, f, 8.5, wIzq - 20)) { texto(l, M + 10, y, 8.5); y -= 11; }
-  if (d.emisor.rucProveedorSistema) { texto(`RUC Proveedor: ${d.emisor.rucProveedorSistema}`, M + 10, y, 8); y -= 11; }
-  y -= 6;
-  texto("Forma de pago", M + 10, y, 9, fb); y -= 13;
-  for (const l of envolver(`${d.factura.formaPago} - ${FORMAS_PAGO[d.factura.formaPago]}`, f, 8.5, wIzq - 90)) { texto(l, M + 10, y, 8.5); y -= 11; }
-  texto(`$ ${formato(t.total)}`, M + wIzq - 70, y + 11, 8.5, fb);
+  pdf.texto("Información Adicional", M + 12, y, 9, { negrita: true });
+  y -= 15;
+  pdf.texto(d.factura.campoAdicionalNombre, M + 12, y, 7.5, { negrita: true, color: GRIS }); y -= 10.5;
+  for (const l of lineasAdic) { pdf.texto(l, M + 12, y, 8.5); y -= 10.5; }
+  if (d.factura.comprador.correo) {
+    y -= 3;
+    pdf.texto("Correo del cliente", M + 12, y, 7.5, { negrita: true, color: GRIS }); y -= 10.5;
+    pdf.texto(d.factura.comprador.correo, M + 12, y, 8.5); y -= 10.5;
+  }
+  if (d.emisor.rucProveedorSistema) {
+    y -= 3;
+    pdf.texto("RUC Proveedor", M + 12, y, 7.5, { negrita: true, color: GRIS }); y -= 10.5;
+    pdf.texto(d.emisor.rucProveedorSistema, M + 12, y, 8.5);
+  }
 
-  const xt = M + wIzq + 10;
-  const wt = W - wIzq - 10;
+  const yPago = yBloque - altoInfo - 14;
+  pdf.rect(M, yPago - 6, wInfo, 18, { relleno: NEGRO, radio: 4 });
+  pdf.texto("Forma de pago", M + 12, yPago, 7.5, { negrita: true, color: BLANCO });
+  pdf.texto("Valor", M + wInfo - 12, yPago, 7.5, { negrita: true, color: BLANCO, alinear: "der" });
+  let yp = yPago - 20;
+  for (const l of pdf.envolver(`${d.factura.formaPago} - ${FORMAS_PAGO[d.factura.formaPago].toUpperCase()}`, 8, wInfo - 90)) {
+    pdf.texto(l, M + 12, yp, 8); yp -= 10;
+  }
+  pdf.texto(formato(t.total), M + wInfo - 12, yPago - 20, 8.5, { negrita: true, alinear: "der" });
+
+  // Totales (derecha)
+  const xt = M + wInfo + 10;
+  const wt = W - wInfo - 10;
   const totales: [string, string][] = [
     ["SUBTOTAL 15%", "0.00"], ["SUBTOTAL 5%", "0.00"], ["SUBTOTAL 0%", formato(t.baseIva0)],
     ["SUBTOTAL NO OBJETO DE IVA", "0.00"], ["SUBTOTAL EXENTO DE IVA", "0.00"], ["SUBTOTAL SIN IMPUESTOS", formato(t.baseIva0)],
-    ["TOTAL DESCUENTO", formato(t.descuento)], ["ICE", "0.00"], ["IVA", formato(t.iva)],
-    ["PROPINA", "0.00"], ["VALOR TOTAL", formato(t.total)],
+    ["TOTAL DESCUENTO", formato(t.descuento)], ["ICE", "0.00"], ["IVA 15%", "0.00"], ["IVA 5%", "0.00"],
+    ["IRBPNR", "0.00"], ["PROPINA", formato(t.propina)],
   ];
-  y = yBloque - 4;
+  y = yBloque;
   for (const [et, v] of totales) {
-    const fuerte = et === "VALOR TOTAL";
-    page.drawRectangle({ x: xt, y: y - 5, width: wt, height: 15, borderColor: LINEA, borderWidth: 0.5, color: fuerte ? rgb(0.93, 0.93, 0.95) : rgb(1, 1, 1) });
-    texto(et, xt + 6, y, 7.5, fuerte ? fb : f);
-    const val = seguro(v);
-    texto(val, xt + wt - 6 - (fuerte ? fb : f).widthOfTextAtSize(val, 8.5), y, 8.5, fuerte ? fb : f);
+    pdf.linea(xt, y - 15, xt + wt, y - 15, LINEA, 0.5);
+    pdf.texto(et, xt + 8, y - 10, 7.5, { color: GRIS });
+    pdf.texto(v, xt + wt - 8, y - 10, 8.5, { alinear: "der" });
     y -= 15;
   }
+  pdf.rect(xt, y - 24, wt, 24, { relleno: NEGRO, radio: 4 });
+  pdf.rect(xt, y - 24, 4, 24, { relleno: AMARILLO });
+  pdf.texto("VALOR TOTAL", xt + 12, y - 16, 9, { negrita: true, color: BLANCO });
+  pdf.texto(`$ ${formato(t.total)}`, xt + wt - 10, y - 16.5, 12, { negrita: true, color: AMARILLO, alinear: "der" });
 
-  texto("Documento generado por Kings Riders Secretaría IA a partir del comprobante autorizado por el SRI.", M, 40, 7, f, GRIS);
-  return pdf.save();
+  // Pie
+  pdf.linea(M, 46, M + W, 46, LINEA);
+  pdf.texto("Documento generado a partir del comprobante electrónico autorizado por el SRI. Verifique su validez en www.sri.gob.ec con la clave de acceso.", M, 34, 6.8, { color: GRIS });
+  pdf.texto(`${d.emisor.nombreComercial} · Secretaría IA`, M + W, 22, 6.8, { color: GRIS, alinear: "der" });
+
+  return pdf.guardar({ titulo: `Factura ${d.numero}`, autor: d.emisor.nombreComercial });
 }

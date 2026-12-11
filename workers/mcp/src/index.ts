@@ -125,7 +125,7 @@ const defaultHandler = {
         const negado = await oauth.denyConsent(req, handle);
         return new Response(null, { status: 302, headers: negado.headers });
       }
-      const ok = await oauth.approveConsent(req, handle, { scope: ["mcp"] });
+      const ok = await oauth.approveConsent(req, handle, { scope: ["mcp", "offline_access"] });
       const { redirectTo } = await oauth.completeAuthorization({
         request: ok.request, userId: yo.email, metadata: {}, scope: ok.request.scope, props: { email: yo.email },
       });
@@ -146,7 +146,7 @@ function crearProveedor(base: string) {
     authorizeEndpoint: "/authorize",
     tokenEndpoint: "/oauth/token",
     clientRegistrationEndpoint: "/oauth/register",
-    scopesSupported: ["mcp"],
+    scopesSupported: ["mcp", "offline_access"],
     requiredScopes: ["mcp"],
     clientIdMetadataDocumentEnabled: true,
     resourceMetadata: { resource: `${base}/mcp`, authorization_servers: [base] },

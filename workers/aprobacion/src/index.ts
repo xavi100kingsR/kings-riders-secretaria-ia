@@ -107,7 +107,9 @@ async function panel(env: Env, nonce: string): Promise<Response> {
   })}</div>
 <div class="tarjeta"><h2>Solicitudes recientes</h2>${lista}</div>
 <form method="post" action="/respaldos"><button class="btn btn-sec">Crear respaldo cifrado ahora</button></form>
+<a class="btn btn-sec" href="/clientes">Clientes e historial</a>
 <a class="btn btn-sec" href="/respaldos">Ver respaldos</a>
+<a class="btn btn-sec" href="/diagnostico/sri">Diagnóstico de conexión con el SRI</a>
 <a class="btn btn-sec" href="/exportar">Exportar todos los datos (JSON)</a>`, nonce);
 }
 
@@ -199,6 +201,30 @@ export default {
       if (!r.ok) return pagina("No se pudo registrar", `<div class="banda mal">${e(r.error)}</div><a class="btn btn-sec" href="/solicitud/${e(m[1])}">Ver solicitud</a>`, nonce);
       if (decision === "aprobar") ctx.waitUntil(procesar(env, m[1]));
       return Response.redirect(`${url.origin}/solicitud/${m[1]}`, 303);
+    }
+
+    if (ruta === "/clientes" && req.method === "GET") {
+      const q = url.searchParams.get("q")?.trim() ?? "";
+      const lista = q
+        ? await buscarClientes(env, q)
+        : (await env.DB.prepare("SELECT * FROM clientes ORDER BY nombre LIMIT 200").all<Cliente>()).results;
+      const filasHtml = lista.map((c) => `<div class="fila lista"><a class="k" href="/clientes/${e(c.identificacion)}">${e(c.nombre)}<br><span class="chip">${e(c.identificacion)}</span></a><span class="v">${e(c.deportista ?? "")}</span></div>`).join("");
+      return pagina("Clientes", `<div class="banda info">Clientes</div>
+<form method="get"><input type="search" name="q" value="${e(q)}" placeholder="Buscar por nombre, cédula, RUC o deportista"></form><br>
+<div class="tarjeta">${filasHtml || "<p class='nota'>Sin resultados.</p>"}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+    }
+    m = /^\/clientes\/(\d{10}|\d{13}|[A-Z0-9]{5,20})$/.exec(ruta);
+    if (m && req.method === "GET") {
+      const c = await obtenerCliente(env, m[1]);
+      if (!c) return new Response("No existe.", { status: 404 });
+      const hist = (await historialCliente(env, c.identificacion)) as { id: string; numero: string; fecha_emision: string; total_centavos: number; campo_valor: string }[];
+      return pagina(c.nombre, `<div class="banda info">Ficha del cliente</div>
+<div class="tarjeta"><h2>Datos de facturación</h2>${filas({
+        "Nombre / razón social": c.nombre, "Identificación": c.identificacion, "Dirección": c.direccion, "Correo": c.correo,
+        "Teléfono": c.telefono ?? "—", "Deportista": c.deportista ?? "—", "Registrado": horaLegible(c.creado_en!), "Última actualización": horaLegible(c.actualizado_en!),
+      })}</div>
+<div class="tarjeta"><h2>Facturas autorizadas</h2>${hist.map((h) => `<div class="fila lista"><a class="k" href="/solicitud/${e(h.id)}">${e(h.numero)}<br><small>${e(h.campo_valor)}</small></a><span class="v">$${formato(h.total_centavos)}<br><small>${e(h.fecha_emision)}</small></span></div>`).join("") || "<p class='nota'>Aún no tiene facturas autorizadas.</p>"}</div>
+<a class="btn btn-sec" href="/clientes">Volver a clientes</a>`, nonce);
     }
 
     m = /^\/solicitud\/([A-Za-z0-9-]+)$/.exec(ruta);

@@ -27,6 +27,7 @@ Xavier (iPhone) ──voz/texto──▶ Claude ──MCP/OAuth──▶ kr-secr
 - [docs/PUESTA-EN-MARCHA.md](docs/PUESTA-EN-MARCHA.md): pasos para desplegar (desde iPad).
 - [docs/PRUEBAS.md](docs/PRUEBAS.md): cómo correr las pruebas.
 - [docs/OPERACION.md](docs/OPERACION.md): procedimiento de cada factura.
+- [docs/AUDITORIA.md](docs/AUDITORIA.md): auditoría de seguridad y estado de las pruebas.
 
 ## Comandos
 

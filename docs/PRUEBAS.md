@@ -7,7 +7,7 @@
    `URL_PUBLICA=http://localhost:8787`, `SRI_URL_LOCAL=http://127.0.0.1:8799`, `FIRMA_P12_B64_LOCAL`
    (base64 de `tests/.cert/heredado.p12`), `FIRMA_P12_CLAVE_LOCAL=prueba123`, `RESPALDO_CLAVE`, `FIRMA_KEK`.
    Y `workers/mcp/.dev.vars` con `ENTORNO=local`, `AUTH_LOCAL_EMAIL`, `ADMIN_EMAIL`.
-4. `npm test` (25 pruebas) y `scripts/e2e.sh` (42 verificaciones en workerd, ≈3 min).
+4. `npm test` (33 pruebas) y `scripts/e2e.sh` (47 verificaciones en workerd, ≈3 min).
 
 La prueba de extremo a extremo cubre: OAuth como Claude, herramientas sin poder de emisión, registro con
 confirmación, previsualización con los 16 campos, corrección, enlace de un solo uso, anti-CSRF, emisión, firma

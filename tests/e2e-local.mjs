@@ -125,6 +125,24 @@ const v3 = /name="version" value="([0-9a-f]{64})"/.exec(await (await fetch(`${AP
 ok((await post(p3.id, { token: p3.token, version: v3, decision: "cancelar" })).status === 303, "Xavier cancela el duplicado");
 ok(JSON.parse(await tool("consultar_factura", { solicitud_id: p3.id })).estado === "CANCELADA", "solicitud cancelada sin emitir");
 
+// ---- 4b. Caso real de uso: «Factura $660 a María Pérez … de diciembre 2026 a noviembre 2027» (datos ficticios) ----
+const cedula2 = (() => { const b = "170000001"; let s = 0; for (let i = 0; i < 9; i++) { let d = +b[i] * (i % 2 ? 1 : 2); if (d > 9) d -= 9; s += d; } return b + ((10 - (s % 10)) % 10); })();
+await tool("registrar_cliente", { identificacion: cedula2, nombre: "María Fernanda Pérez López", direccion: "Av. Ficticia N12-34, Quito", correo: "maria.ficticia@example.com", deportista: "Mateo Ficticio", confirmado_por_xavier: true });
+const halladas = JSON.parse(await tool("buscar_cliente", { consulta: "Maria Perez" }));
+ok(halladas.length === 1 && halladas[0].identificacion === cedula2, "«María Pérez» se encuentra sin tildes ni nombre completo");
+const pm = await prep({ identificacion: cedula2, precio_unitario: "660", descripcion_adicional: "Diciembre 2026 – noviembre 2027" });
+ok(pm.texto.includes("Valor total: $660.00") && pm.texto.includes("MARÍA FERNANDA PÉREZ LÓPEZ"), "previsualización de $660 para María Pérez");
+const vm = /name="version" value="([0-9a-f]{64})"/.exec(await (await fetch(`${APR}/aprobar/${pm.id}`)).text())[1];
+await post(pm.id, { token: pm.token, version: vm, decision: "aprobar" });
+let fm;
+for (let i = 0; i < 20; i++) { await esperar(1000); fm = JSON.parse(await tool("consultar_factura", { solicitud_id: pm.id })); if (fm.estado === "AUTORIZADA") break; }
+ok(fm.estado === "AUTORIZADA" && fm.numero === "001-101-000000002" && !!fm.documentos, `factura de María Pérez autorizada (simulador) y documentos entregados: ${fm.numero}`);
+
+const pagCli = await (await fetch(`${APR}/clientes?q=maria%20perez`)).text();
+ok(pagCli.includes("MARÍA FERNANDA PÉREZ LÓPEZ"), "el panel privado permite consultar clientes sin Claude");
+const ficha = await (await fetch(`${APR}/clientes/${cedula2}`)).text();
+ok(ficha.includes("001-101-000000002"), "la ficha del cliente muestra su historial de facturas");
+
 // ---- 5. Corte de red después de enviar ----
 await fetch(`${SRI}/control/fallar`);
 const p4 = await prep({ precio_unitario: "30", descripcion_adicional: "Enero 2027" });
@@ -137,9 +155,9 @@ console.log("  … esperando la reanudación programada (≈2 minutos)");
 await esperar(125_000);
 await fetch(`${APR}/__scheduled?cron=${encodeURIComponent("*/2 * * * *")}`);
 for (let i = 0; i < 15; i++) { await esperar(1000); f4 = JSON.parse(await tool("consultar_factura", { solicitud_id: p4.id })); if (f4.estado === "AUTORIZADA") break; }
-ok(f4.estado === "AUTORIZADA" && f4.numero === "001-101-000000002", `tras consultar al SRI se recupera la autorización sin duplicar: ${f4.numero}`);
+ok(f4.estado === "AUTORIZADA" && f4.numero === "001-101-000000003", `tras consultar al SRI se recupera la autorización sin duplicar: ${f4.numero}`);
 const recibidos = await (await fetch(`${SRI}/control/recibidos`)).json();
-ok(recibidos.length === 2, `el SRI recibió exactamente 2 comprobantes (${recibidos.length})`);
+ok(recibidos.length === 3, `el SRI recibió exactamente 3 comprobantes (${recibidos.length})`);
 
 // ---- 6. Respaldo cifrado ----
 ok((await fetch(`${APR}/respaldos`, { method: "POST", redirect: "manual", headers: { Origin: APR } })).status === 303, "respaldo cifrado creado");
@@ -150,11 +168,11 @@ writeFileSync(join(dir, "r.krs"), bin);
 ok(new TextDecoder().decode(bin.slice(0, 4)) === "KRS1" && !new TextDecoder().decode(bin).includes("Ficticio"), "el respaldo está cifrado");
 const salida = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "r.krs"), "--sql", join(dir, "r.sql")], { env: { ...process.env, RESPALDO_CLAVE: "clave-de-respaldo-ficticia-solo-para-pruebas-locales" }, encoding: "utf8" });
 const filas = JSON.parse(salida.slice(0, salida.lastIndexOf("}") + 1)).filas;
-ok(filas.clientes === 1 && filas.solicitudes === 4 && filas.documentos === 4, `restauración comprobada (${JSON.stringify(filas)})`);
+ok(filas.clientes === 2 && filas.solicitudes === 5 && filas.documentos === 6, `restauración comprobada (${JSON.stringify(filas)})`);
 try {
   execFileSync("sqlite3", [join(dir, "r.db")], { input: execFileSync("cat", ["workers/aprobacion/migrations/0001_inicial.sql"]) + "\n" + execFileSync("cat", [join(dir, "r.sql")]) });
   const n = execFileSync("sqlite3", [join(dir, "r.db"), "SELECT count(*) FROM historial_facturas"], { encoding: "utf8" }).trim();
-  ok(n === "2", "el respaldo se reconstruye en una base SQLite independiente (migración fuera de Cloudflare)");
+  ok(n === "3", "el respaldo se reconstruye en una base SQLite independiente (migración fuera de Cloudflare)");
 } catch (e) { console.log("  (sqlite3 no disponible para la prueba de migración)", e.message.slice(0, 80)); }
 
 console.log(fallos ? `\n${fallos} verificación(es) fallaron` : "\nTodas las verificaciones pasaron");

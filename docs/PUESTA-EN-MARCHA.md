@@ -3,8 +3,15 @@
 Tiempo estimado: 30–40 minutos, una sola vez. Nada de esto emite facturas: la producción sigue bloqueada.
 
 ## 1. Cuenta de Cloudflare
-Recomendado: **cuenta nueva y exclusiva** (plan gratuito), con un correo que solo controles tú.
-Motivo: en una cuenta compartida, cualquiera con permiso de editar Workers podría desplegar código que use la firma.
+**Opción recomendada:** cuenta nueva y exclusiva (gratis). Aislamiento total.
+
+**Usar la cuenta actual es posible** sin afectar las otras aplicaciones (los nombres `kr-*`, la base D1, el KV y las
+aplicaciones de Access son recursos nuevos e independientes), **siempre que antes** revises:
+1. *Manage Account → Members*: solo tú como *Super Administrator*. Al diseñador y a cualquier otra persona,
+   asígnales roles **por Worker** (Editor solo de sus propios Workers), disponibles desde septiembre de 2026.
+2. *Account API Tokens*: ningún token existente con permiso de editar **todos** los Workers (por ejemplo, el de otra
+   aplicación o del diseñador). Si existe, limítalo a *Specified Workers*.
+Motivo: cualquiera que pueda desplegar `kr-aprobacion` podría publicar código que use la firma electrónica.
 
 ## 2. Desplegar los dos servicios (Workers Builds, sin computador)
 Workers & Pages → Crear → Importar un repositorio → `kings-riders-secretaria-ia`. Crea **dos** proyectos:
@@ -35,11 +42,12 @@ Rama de producción: `main`. La base D1 y el KV se crean solos en el primer desp
 ## 5. Comprobar
 - Abre `https://kr-aprobacion…/diagnostico/sri`: debe decir OK en recepción y autorización.
 - En Claude: Ajustes → Conectores → Añadir conector personalizado → `https://kr-secretaria-mcp…/mcp`.
-  Inicia sesión con Access y toca **Permitir**. Desde ese momento funciona también en la app del iPhone.
+  Inicia sesión con Access y toca **Permitir**. El conector queda en tu cuenta y aparece también en la app de
+  Claude del iPhone y del iPad (activable por conversación con el botón "+").
 
 ## Antes de producción (más adelante, con tu autorización expresa)
 1. Validación tributaria del punto 001-101 y del Anexo 26 (RUC del proveedor; en principio no aplica a uso propio).
 2. Autorización del ambiente de pruebas y luego de producción en SRI en línea.
-3. Plan Workers Paid (USD 5/mes): el plan gratuito limita a 10 ms de CPU y generar el RIDE tarda 13–55 ms.
+3. Plan gratuito suficiente: firma ≈2 ms y RIDE 2–3,5 ms de CPU (límite 10 ms). El plan de USD 5 queda como opción si el volumen crece.
 4. Habilitar `/firma` una sola vez, cargar el .p12, y volver a deshabilitarlo.
 5. Cambio de código revisado para habilitar producción (hoy imposible por diseño).

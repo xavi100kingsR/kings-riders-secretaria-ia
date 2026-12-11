@@ -2,15 +2,15 @@
 import { escaparHtml as e, horaLegible } from "./util";
 
 export const COLORES = {
-  fondo: "#0b0b0f",
-  tarjeta: "#16161d",
-  borde: "#2a2a35",
-  texto: "#f4f4f6",
-  suave: "#a3a3b2",
-  acento: "#d4a72c", // dorado "Kings"
-  ok: "#2fbf71",
-  alerta: "#e5484d",
-  aviso: "#f5a524",
+  fondo: "#0A0A0A",
+  tarjeta: "#141414",
+  tarjeta2: "#1B1B1B",
+  borde: "#2A2A2A",
+  texto: "#FFFFFF",
+  suave: "#9A9AA3",
+  acento: "#FFD100", // amarillo Kings Riders
+  ok: "#34D399",
+  alerta: "#F87171",
 };
 
 const CORONA = `<svg viewBox="0 0 64 40" width="44" height="28" aria-hidden="true"><path fill="${COLORES.acento}" d="M4 34 0 6l16 12L32 0l16 18L64 6l-4 28z"/><rect x="4" y="36" width="56" height="4" rx="1" fill="${COLORES.acento}"/></svg>`;
@@ -24,40 +24,46 @@ ${opciones.refrescar ? `<meta http-equiv="refresh" content="${opciones.refrescar
 <title>${e(titulo)} · Kings Riders</title>
 <style nonce="${nonce}">
 :root{color-scheme:dark}
-*{box-sizing:border-box}
-body{margin:0;background:${COLORES.fondo};color:${COLORES.texto};font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
-.marco{max-width:640px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
-header{display:flex;align-items:center;gap:12px;padding:8px 0 18px}
-header .marca{font-weight:800;letter-spacing:.14em;font-size:15px}
-header .sub{color:${COLORES.suave};font-size:12px;letter-spacing:.08em}
-.banda{border-radius:14px;padding:14px 16px;font-weight:800;letter-spacing:.02em;margin-bottom:16px;text-align:center}
-.pendiente{background:rgba(245,165,36,.12);border:1px solid ${COLORES.aviso};color:${COLORES.aviso}}
-.ok{background:rgba(47,191,113,.12);border:1px solid ${COLORES.ok};color:${COLORES.ok}}
-.mal{background:rgba(229,72,77,.12);border:1px solid ${COLORES.alerta};color:${COLORES.alerta}}
-.info{background:rgba(212,167,44,.10);border:1px solid ${COLORES.acento};color:${COLORES.acento}}
-.tarjeta{background:${COLORES.tarjeta};border:1px solid ${COLORES.borde};border-radius:16px;padding:6px 16px;margin-bottom:14px}
-.tarjeta h2{font-size:12px;letter-spacing:.12em;color:${COLORES.suave};margin:12px 0 4px;text-transform:uppercase}
-.fila{display:flex;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid ${COLORES.borde}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:${COLORES.fondo};color:${COLORES.texto};font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Roboto,sans-serif;-webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums}
+.marco{max-width:620px;margin:0 auto;padding:calc(12px + env(safe-area-inset-top)) 18px calc(28px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:14px;padding:10px 0 20px;border-bottom:1px solid ${COLORES.borde};margin-bottom:20px}
+header .marca{font-weight:900;letter-spacing:.18em;font-size:15px}
+header .sub{color:${COLORES.acento};font-size:11px;letter-spacing:.22em;font-weight:700;margin-top:2px}
+.banda{border-radius:14px;padding:13px 16px;font-weight:800;font-size:14px;letter-spacing:.06em;margin-bottom:16px;text-align:center;text-transform:uppercase}
+.pendiente{background:${COLORES.acento};color:#000}
+.ok{background:rgba(52,211,153,.12);border:1px solid ${COLORES.ok};color:${COLORES.ok}}
+.mal{background:rgba(248,113,113,.10);border:1px solid ${COLORES.alerta};color:${COLORES.alerta}}
+.info{background:transparent;border:1px solid ${COLORES.acento};color:${COLORES.acento}}
+.hero{background:linear-gradient(160deg,#1c1c1c 0%,#0f0f0f 100%);border:1px solid ${COLORES.borde};border-radius:22px;padding:22px 20px;margin-bottom:16px;position:relative;overflow:hidden}
+.hero:before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;background:${COLORES.acento}}
+.hero .et{color:${COLORES.suave};font-size:12px;letter-spacing:.16em;text-transform:uppercase;font-weight:700}
+.hero .monto{font-size:44px;font-weight:900;color:${COLORES.acento};letter-spacing:-.02em;line-height:1.1;margin:6px 0 8px}
+.hero .cliente{font-size:18px;font-weight:700}
+.hero .det{color:${COLORES.suave};font-size:14px;margin-top:2px}
+.tarjeta{background:${COLORES.tarjeta};border:1px solid ${COLORES.borde};border-radius:18px;padding:4px 18px;margin-bottom:14px}
+.tarjeta h2{font-size:11px;letter-spacing:.2em;color:${COLORES.acento};margin:16px 0 4px;text-transform:uppercase;font-weight:800}
+.fila{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid ${COLORES.borde}}
 .fila:last-child{border-bottom:0}
-.fila .k{color:${COLORES.suave};font-size:14px;flex:0 0 42%}
+.fila .k{color:${COLORES.suave};font-size:14px;flex:0 0 40%}
 .fila .v{text-align:right;font-weight:600;word-break:break-word}
-.total{display:flex;justify-content:space-between;align-items:baseline;padding:16px 0}
-.total .v{font-size:32px;font-weight:800;color:${COLORES.acento}}
-.btn{display:block;width:100%;border:0;border-radius:14px;padding:17px;font-size:17px;font-weight:800;margin:10px 0;cursor:pointer;letter-spacing:.02em;text-align:center;text-decoration:none}
-.btn-aprobar{background:${COLORES.ok};color:#04140b}
-.btn-corregir{background:transparent;color:${COLORES.aviso};border:2px solid ${COLORES.aviso}}
-.btn-cancelar{background:transparent;color:${COLORES.alerta};border:2px solid ${COLORES.alerta}}
-.btn-sec{background:${COLORES.borde};color:${COLORES.texto}}
-.btn[disabled]{opacity:.4}
-textarea{width:100%;min-height:96px;border-radius:12px;border:1px solid ${COLORES.borde};background:#0f0f14;color:${COLORES.texto};padding:12px;font:inherit}
-.nota{color:${COLORES.suave};font-size:13px;text-align:center;margin:14px 0}
+.btn{display:block;width:100%;border:0;border-radius:16px;padding:18px;font-size:16px;font-weight:900;margin:10px 0;cursor:pointer;letter-spacing:.08em;text-align:center;text-decoration:none;text-transform:uppercase}
+.btn-aprobar{background:${COLORES.acento};color:#000;box-shadow:0 8px 24px rgba(255,209,0,.18)}
+.btn-corregir{background:transparent;color:${COLORES.texto};border:1.5px solid ${COLORES.texto}}
+.btn-cancelar{background:transparent;color:${COLORES.alerta};border:1.5px solid rgba(248,113,113,.6)}
+.btn-sec{background:${COLORES.tarjeta2};color:${COLORES.texto};border:1px solid ${COLORES.borde};letter-spacing:.04em;text-transform:none;font-weight:700}
+.btn[disabled]{opacity:.35}
+textarea,input[type=search],input[type=password],input[type=file]{width:100%;border-radius:14px;border:1px solid ${COLORES.borde};background:#0f0f0f;color:${COLORES.texto};padding:14px;font:inherit}
+textarea{min-height:96px}
+.nota{color:${COLORES.suave};font-size:12.5px;text-align:center;margin:16px 0;line-height:1.5}
 .oculto{display:none}
 .lista a{color:${COLORES.texto};text-decoration:none}
-.chip{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px;border:1px solid ${COLORES.borde};color:${COLORES.suave}}
+.chip{display:inline-block;font-size:11px;font-weight:800;border-radius:999px;padding:3px 10px;background:${COLORES.tarjeta2};border:1px solid ${COLORES.borde};color:${COLORES.suave};letter-spacing:.06em}
+.pie{border-top:1px solid ${COLORES.borde};margin-top:22px;padding-top:12px}
 </style></head><body><div class="marco">
-<header>${CORONA}<div><div class="marca">KINGS RIDERS · ECUADOR</div><div class="sub">SECRETARÍA IA · FACTURACIÓN</div></div></header>
+<header>${CORONA}<div><div class="marca">KINGS RIDERS · ECUADOR</div><div class="sub">SECRETARÍA IA</div></div></header>
 ${cuerpo}
-<p class="nota">Ambiente de PRUEBAS del SRI · Producción deshabilitada</p>
+<p class="nota pie">Ambiente de PRUEBAS del SRI · Producción deshabilitada<br>BMX KINGS RIDERS ECUADOR</p>
 </div></body></html>`;
   return new Response(html, { headers: cabecerasSeguras(nonce) });
 }
@@ -93,7 +99,8 @@ export function vistaAprobacion(p: {
   const cuerpo = `
 <div class="banda pendiente">PENDIENTE DE APROBACIÓN — FACTURA NO EMITIDA</div>
 ${dup}
-<div class="tarjeta"><div class="total"><span class="k">Valor total</span><span class="v">${e(d["Valor total"])}</span></div></div>
+<div class="hero"><div class="et">Valor total</div><div class="monto">${e(d["Valor total"])}</div>
+<div class="cliente">${e(d["Cliente"])}</div><div class="det">0001 · ENSEÑANZA · ${e(d["Descripción adicional"])}</div></div>
 ${grupo("Cliente", ["Cliente", idClave, "Dirección", "Correo electrónico"])}
 ${grupo("Comprobante", ["Fecha de emisión", "Nombre comercial", "Establecimiento", "Punto de emisión", "Guía de remisión", "Ambiente"])}
 ${grupo("Detalle", ["Código y descripción", "Cantidad", "Precio unitario", "Descuento", "Impuestos", "Valor total"])}

@@ -10,11 +10,11 @@ CREATE TABLE clientes (
   telefono TEXT,
   deportista TEXT,
   notas TEXT,
+  busqueda TEXT NOT NULL DEFAULT '',            -- nombre, deportista y correo sin tildes y en minúsculas
   creado_en TEXT NOT NULL,
   actualizado_en TEXT NOT NULL
 );
 CREATE INDEX clientes_nombre ON clientes (nombre COLLATE NOCASE);
-CREATE INDEX clientes_deportista ON clientes (deportista COLLATE NOCASE);
 
 -- Cada alta o cambio de un cliente deja una copia completa.
 CREATE TABLE clientes_versiones (

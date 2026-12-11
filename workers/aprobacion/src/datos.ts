@@ -43,11 +43,17 @@ export async function buscarClientes(env: Env, q: string): Promise<Cliente[]> {
     const r = await env.DB.prepare("SELECT * FROM clientes WHERE identificacion = ?").bind(id).all<Cliente>();
     return r.results;
   }
-  const like = `%${t.replace(/[%_]/g, "")}%`;
+  // Cada palabra debe aparecer (sin importar tildes ni mayúsculas): "maria perez" encuentra "MARÍA JOSÉ PÉREZ".
+  const palabras = paraBusqueda(t).split(" ").filter((w) => w.length > 0).slice(0, 6);
+  if (!palabras.length) return [];
   const r = await env.DB.prepare(
-    "SELECT * FROM clientes WHERE nombre LIKE ?1 COLLATE NOCASE OR deportista LIKE ?1 COLLATE NOCASE OR correo LIKE ?1 COLLATE NOCASE ORDER BY nombre LIMIT 20",
-  ).bind(like).all<Cliente>();
+    `SELECT * FROM clientes WHERE ${palabras.map(() => "busqueda LIKE ?").join(" AND ")} ORDER BY nombre LIMIT 20`,
+  ).bind(...palabras.map((w) => `%${w.replace(/[%_]/g, "")}%`)).all<Cliente>();
   return r.results;
+}
+
+export function paraBusqueda(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9@.ñ ]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 export async function obtenerCliente(env: Env, identificacion: string): Promise<Cliente | null> {
@@ -83,10 +89,11 @@ export async function guardarCliente(env: Env, entrada: Partial<Cliente>, actor:
   const previo = await obtenerCliente(env, cliente.identificacion);
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO clientes (identificacion, tipo, nombre, direccion, correo, telefono, deportista, notas, creado_en, actualizado_en)
-       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
-       ON CONFLICT (identificacion) DO UPDATE SET tipo=?2, nombre=?3, direccion=?4, correo=?5, telefono=?6, deportista=?7, notas=?8, actualizado_en=?9`,
-    ).bind(cliente.identificacion, cliente.tipo, cliente.nombre, cliente.direccion, cliente.correo, cliente.telefono, cliente.deportista, cliente.notas, ahora),
+      `INSERT INTO clientes (identificacion, tipo, nombre, direccion, correo, telefono, deportista, notas, busqueda, creado_en, actualizado_en)
+       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?10,?9,?9)
+       ON CONFLICT (identificacion) DO UPDATE SET tipo=?2, nombre=?3, direccion=?4, correo=?5, telefono=?6, deportista=?7, notas=?8, busqueda=?10, actualizado_en=?9`,
+    ).bind(cliente.identificacion, cliente.tipo, cliente.nombre, cliente.direccion, cliente.correo, cliente.telefono, cliente.deportista, cliente.notas, ahora,
+      paraBusqueda(`${cliente.nombre} ${cliente.deportista ?? ""} ${cliente.correo}`)),
     env.DB.prepare("INSERT INTO clientes_versiones (identificacion, datos_json, registrado_en, origen) VALUES (?,?,?,?)")
       .bind(cliente.identificacion, JSON.stringify(cliente), ahora, actor),
   ]);

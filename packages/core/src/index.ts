@@ -7,3 +7,4 @@ export * from "./xml";
 export * from "./sri";
 export * from "./ride";
 export * from "./code128";
+export * from "./pdf";
