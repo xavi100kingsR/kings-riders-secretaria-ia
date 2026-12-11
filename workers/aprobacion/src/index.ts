@@ -5,8 +5,11 @@
  * - Expone a la secretaría (conector MCP) una API interna SIN funciones de aprobar, firmar o emitir.
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type FormaPago } from "../../../packages/core/src";
+import { consultarAutorizacion, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type FormaPago } from "../../../packages/core/src";
 import type { Env } from "./env";
+
+/** Clave de acceso FICTICIA (RUC inexistente 0999999999001, ambiente 1 = pruebas) solo para el diagnóstico. */
+const CLAVE_DIAGNOSTICO = "1112202601099999999900110011010007770021234567814";
 import { verificarAcceso } from "./auth";
 import {
   auditar, buscarClientes, emisorDe, guardarCliente, historialCliente, listarSolicitudes, obtenerCliente, obtenerSolicitud,
@@ -273,6 +276,15 @@ export default {
         } catch (err) {
           res[s] = `FALLA · ${(err as Error).message}`;
         }
+      }
+      // Consulta SOAP de solo lectura con una clave FICTICIA (RUC 0999999999001): el SRI responde "0 comprobantes".
+      // Prueba el POST SOAP completo desde Cloudflare sin enviar ni crear nada.
+      const t1 = Date.now();
+      try {
+        const a = await consultarAutorizacion(CLAVE_DIAGNOSTICO, { timeoutMs: 20000 });
+        res["Consulta de autorización (SOAP)"] = `${a.estado === "SIN RESPUESTA" ? "OK" : "REVISAR"} · ${a.estado} · ${Date.now() - t1} ms`;
+      } catch (err) {
+        res["Consulta de autorización (SOAP)"] = `FALLA · ${(err as Error).message}`;
       }
       return pagina("Diagnóstico SRI", `<div class="banda info">CONEXIÓN CON EL SRI (PRUEBAS)</div><div class="tarjeta">${filas(res)}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
     }

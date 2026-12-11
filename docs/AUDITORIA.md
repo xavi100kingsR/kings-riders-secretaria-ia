@@ -9,7 +9,9 @@ Método: revisión manual + pruebas automáticas (33 unitarias, 47 verificacione
 |---|---|
 | Firma XAdES-BES validada por xmlsec1 (herramienta independiente), incluso la producida dentro de workerd | ✅ real (criptografía) |
 | Recepción/autorización con el **simulador** del SRI | ✅ simulado |
-| Recepción/autorización con **celcer.sri.gob.ec** (pruebas del SRI) | ⏳ pendiente: requiere una sesión en el entorno `kings-riders-secretaria-ia` o el despliegue (`/diagnostico/sri`) |
+| Recepción/autorización con **celcer.sri.gob.ec** (pruebas del SRI) | ✅ real (11/12/2026): conectividad, WSDL, recepción SOAP (DEVUELTA por RUC ficticio) y consulta de autorización. Ver [PRUEBAS-SRI-REAL.md](PRUEBAS-SRI-REAL.md) |
+| Validación de la firma y del esquema por el SRI | ⏳ no alcanzable con datos ficticios: el SRI rechaza antes por RUC |
+| `/diagnostico/sri` desde la red real de Cloudflare | ⏳ tras el despliegue (probado en workerd local: OK) |
 
 ## Claude no puede aprobar, firmar ni emitir
 | Control | Verificación |
@@ -39,4 +41,6 @@ Método: revisión manual + pruebas automáticas (33 unitarias, 47 verificacione
 3. **Corregido**: el PDF se genera con un motor propio en 2–3,5 ms (antes 13–55 ms), dentro del límite de 10 ms del plan gratuito.
 4. **Riesgo residual**: quien tenga permiso de desplegar Workers en la cuenta de Cloudflare podría publicar código que use la firma. Mitigación: cuenta exclusiva o roles por Worker (ver PUESTA-EN-MARCHA) y rama `main` protegida.
 5. **Riesgo residual**: el correo de Xavier en Access es la llave maestra. Activar 2FA/passkey en ese correo y en Cloudflare.
-6. **Pendiente** (antes de producción): validación tributaria del punto 001-101 y del Anexo 26; prueba real con celcer.
+6. **Corregido (11/12/2026, con respuestas reales del SRI)**: el SRI anida `<mensaje>` dentro de `<mensaje>`; se perdían el texto, la información adicional y el tipo del error. Ahora se leen completos.
+7. **Corregido**: la consulta de autorización puede venir `RECHAZADA` (código 80); antes se trataba como "en procesamiento" y quedaba esperando sin aviso. Ahora se registra como error visible.
+8. **Pendiente** (antes de producción): validación tributaria del punto 001-101 y del Anexo 26; prueba de firma y esquema con el RUC real en el ambiente de pruebas.

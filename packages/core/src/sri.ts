@@ -39,14 +39,18 @@ export function resolverBaseUrl(opciones?: { baseUrl?: string; entorno?: string 
 }
 
 function mensajes(xml: string): MensajeSri[] {
-  return etiquetas(xml, "mensaje")
-    .filter((m) => m.includes("<identificador>"))
-    .map((m) => ({
-      identificador: etiqueta(m, "identificador") ?? "",
-      mensaje: desescapar(etiqueta(m.replace(/^[\s\S]*?<\/identificador>/, ""), "mensaje") ?? ""),
-      informacionAdicional: etiqueta(m, "informacionAdicional") ? desescapar(etiqueta(m, "informacionAdicional")!) : undefined,
-      tipo: etiqueta(m, "tipo") ?? "",
-    }));
+  // El SRI anida <mensaje> (texto) dentro de <mensaje> (bloque): se separa por <identificador>.
+  const trozos = xml.split(/<(?:[A-Za-z0-9_]+:)?identificador>/).slice(1);
+  return trozos.map((t) => {
+    const campo = (n: string) => new RegExp(`<(?:[A-Za-z0-9_]+:)?${n}>([^<]*)</(?:[A-Za-z0-9_]+:)?${n}>`).exec(t)?.[1];
+    const info = campo("informacionAdicional");
+    return {
+      identificador: (/^([^<]*)</.exec(t)?.[1] ?? "").trim(),
+      mensaje: desescapar(campo("mensaje") ?? ""),
+      informacionAdicional: info !== undefined ? desescapar(info) : undefined,
+      tipo: campo("tipo") ?? "",
+    };
+  });
 }
 
 async function soap(url: string, cuerpo: string, fetcher: typeof fetch, timeoutMs: number): Promise<string> {
@@ -133,5 +137,10 @@ export async function consultarAutorizacion(claveAcceso: string, o: OpcionesSri 
     return { estado, numeroAutorizacion, fechaAutorizacion, ambiente, comprobante, xmlAutorizado, mensajes: msgs };
   }
   if (estado === "NO AUTORIZADO") return { estado, fechaAutorizacion: etiqueta(a, "fechaAutorizacion"), mensajes: msgs };
+  if (estado === "RECHAZADA") {
+    // Observado en celcer: la CONSULTA (no el comprobante) fue rechazada, p. ej. código 80 por clave mal formada.
+    // No dice nada del comprobante: se registra como error y no como "en procesamiento".
+    throw new Error(`El SRI rechazó la consulta de autorización: ${msgs.map((m) => `${m.identificador} ${m.mensaje} ${m.informacionAdicional ?? ""}`.trim()).join("; ")}`);
+  }
   return { estado: "EN PROCESAMIENTO", mensajes: msgs };
 }
