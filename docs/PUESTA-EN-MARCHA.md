@@ -3,15 +3,20 @@
 Tiempo estimado: 30–40 minutos, una sola vez. Nada de esto emite facturas: la producción sigue bloqueada.
 
 ## 1. Cuenta de Cloudflare
-**Opción recomendada:** cuenta nueva y exclusiva (gratis). Aislamiento total.
+**Decisión de Xavier (12/12/2026): usar la cuenta actual**, solo si se garantiza la independencia. Si alguna de las
+comprobaciones de abajo no se puede cumplir, la alternativa es una cuenta nueva y exclusiva (también gratis).
 
-**Usar la cuenta actual es posible** sin afectar las otras aplicaciones (los nombres `kr-*`, la base D1, el KV y las
+Con la cuenta actual no se toca nada las otras aplicaciones (los nombres `kr-*`, la base D1, el KV y las
 aplicaciones de Access son recursos nuevos e independientes), **siempre que antes** revises:
 1. *Manage Account → Members*: solo tú como *Super Administrator*. Al diseñador y a cualquier otra persona,
    asígnales roles **por Worker** (Editor solo de sus propios Workers), disponibles desde septiembre de 2026.
 2. *Account API Tokens*: ningún token existente con permiso de editar **todos** los Workers (por ejemplo, el de otra
    aplicación o del diseñador). Si existe, limítalo a *Specified Workers*.
 Motivo: cualquiera que pueda desplegar `kr-aprobacion` podría publicar código que use la firma electrónica.
+
+Además, en la cuenta actual: los recursos nuevos son solo `kr-aprobacion`, `kr-secretaria-mcp`, la base D1
+`kr-secretaria`, un KV del conector, dos aplicaciones de Access y **un** cron. No se modifica ningún Worker, base,
+dominio, DNS ni regla existente. La app de GitHub de Cloudflare se autoriza **solo** para este repositorio.
 
 ## 2. Desplegar los dos servicios (Workers Builds, sin computador)
 Workers & Pages → Crear → Importar un repositorio → `kings-riders-secretaria-ia`. Crea **dos** proyectos:
@@ -48,6 +53,6 @@ Rama de producción: `main`. La base D1 y el KV se crean solos en el primer desp
 ## Antes de producción (más adelante, con tu autorización expresa)
 1. Validación tributaria del punto 001-101 y del Anexo 26 (RUC del proveedor; en principio no aplica a uso propio).
 2. Autorización del ambiente de pruebas y luego de producción en SRI en línea.
-3. Plan gratuito suficiente: firma ≈2 ms y RIDE 2–3,5 ms de CPU (límite 10 ms). El plan de USD 5 queda como opción si el volumen crece.
+3. Plan gratuito suficiente: cada paso queda bajo 10 ms de CPU (ver [PLAN-GRATUITO.md](PLAN-GRATUITO.md)). No hace falta ningún plan de pago.
 4. Habilitar `/firma` una sola vez, cargar el .p12, y volver a deshabilitarlo.
 5. Cambio de código revisado para habilitar producción (hoy imposible por diseño).

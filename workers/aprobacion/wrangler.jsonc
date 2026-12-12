@@ -6,6 +6,8 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  // Genera el script del navegador que abre el .p12 en el iPad (la contraseña nunca llega a Cloudflare).
+  "build": { "command": "if [ -f scripts/construir-firma-cliente.mjs ]; then node scripts/construir-firma-cliente.mjs; else node ../../scripts/construir-firma-cliente.mjs; fi", "watch_dir": "cliente" },
   "preview_urls": false,
   // Las variables con datos reales (ADMIN_EMAIL, EMISOR_JSON, ACCESS_*, URL_PUBLICA) se definen en el panel de
   // Cloudflare, nunca en el repositorio. keep_vars evita que un despliegue las borre.
@@ -14,9 +16,12 @@
     "ENTORNO": "nube",
     "PERMITIR_CARGA_FIRMA": "no"
   },
+  // Enlace a sí mismo: cada paso de la emisión corre en una invocación propia (límite gratuito de 10 ms de CPU).
+  "services": [{ "binding": "MOTOR", "service": "kr-aprobacion", "entrypoint": "Motor" }],
   "d1_databases": [
     { "binding": "DB", "database_name": "kr-secretaria", "migrations_dir": "migrations" }
   ],
-  "triggers": { "crons": ["*/2 * * * *", "0 8 * * *"] },
+  // Un solo cron: el plan gratuito permite pocos por cuenta y la cuenta la comparten otras aplicaciones.
+  "triggers": { "crons": ["*/2 * * * *"] },
   "observability": { "enabled": true, "head_sampling_rate": 1 }
 }

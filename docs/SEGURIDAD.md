@@ -18,6 +18,9 @@
 - Se carga una sola vez desde `/firma` (deshabilitado: `PERMITIR_CARGA_FIRMA = "no"`).
 - Se extraen la clave privada y el certificado, se cifran con AES-256-GCM (clave derivada por HKDF de `FIRMA_KEK`)
   y **la contraseña del .p12 se descarta**. No hay ninguna ruta para leer o descargar la firma.
+- Desde 12/12/2026 el .p12 se abre **en el navegador de Xavier** (iPad/iPhone): el archivo y la contraseña nunca llegan
+  a Cloudflare. El servicio recibe solo la clave y el certificado, comprueba que la clave firme y corresponda al
+  certificado (huella SHA-1, módulo, firma de prueba) y los cifra.
 - `FIRMA_KEK` y `RESPALDO_CLAVE` son secretos de Cloudflare: nunca en GitHub, en el chat ni en registros.
 
 ## Numeración y duplicados
@@ -30,7 +33,7 @@
 
 ## Datos
 - Prohibido borrar clientes, solicitudes, versiones, documentos y auditoría (*triggers*).
-- Auditoría de cada acción (quién, qué, cuándo). Respaldo cifrado diario verificado (descifrado de prueba) y
+- Auditoría de cada acción (quién, qué, cuándo). Respaldos cifrados incrementales cada 2 minutos, verificados (descifrado de prueba), y
   exportación completa en JSON. `scripts/restaurar.mjs` reconstruye todo sin Cloudflare ni Claude.
 - No se guardan datos tributarios reales en GitHub: los datos del emisor van como variables del panel.
 

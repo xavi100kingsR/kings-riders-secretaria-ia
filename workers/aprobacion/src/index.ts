@@ -12,14 +12,28 @@ import {
   auditar, buscarClientes, emisorDe, guardarCliente, historialCliente, listarSolicitudes, obtenerCliente, obtenerSolicitud,
   posiblesDuplicados, prepararSolicitud, previsualizacion, type Cliente, type PedidoFactura,
 } from "./datos";
-import { decidir, procesar, procesarPendientes, type Decision } from "./emision";
+import { decidir, guardarRide, pasoEmision, procesar, procesarPendientes, type Decision } from "./emision";
 import { cargarFirma, estadoFirma } from "./firma";
+import firmaCliente from "./generado/firma-cliente";
 import { crearRespaldo, exportarTodo } from "./respaldo";
 import { NOMBRE_ESTADO, filas, pagina, vistaAprobacion } from "./ui";
 import { aBytes, aleatorioBase64Url, escaparHtml as e, horaLegible } from "./util";
 
 /** Clave de acceso FICTICIA (RUC inexistente 0999999999001, ambiente 1 = pruebas) solo para el diagnóstico. */
 const CLAVE_DIAGNOSTICO = "1112202601099999999900110011010007770021234567814";
+
+// ---------------- Motor de emisión (solo accesible por el enlace MOTOR de este mismo Worker) ----------------
+/** Cada llamada es una invocación aparte, con su propio límite de CPU (plan gratuito: 10 ms). No es accesible desde internet. */
+export class Motor extends WorkerEntrypoint<Env> {
+  async paso(id: string): Promise<boolean> {
+    return pasoEmision(this.env, id);
+  }
+  async respaldo(margenSegundos: number) {
+    const r = await crearRespaldo(this.env, margenSegundos);
+    if (r) await auditar(this.env, "sistema", "respaldo_incremental", null, r);
+    return r;
+  }
+}
 
 // ---------------- API interna para la secretaría (Service Binding RPC) ----------------
 // Deliberadamente NO incluye: aprobar, decidir, firmar, emitir, enviar al SRI, cargar firma ni leer secretos.
@@ -144,7 +158,15 @@ ${docs}
 
 async function documento(env: Env, clave: string, tipo: string): Promise<Response> {
   if (!/^\d{49}$/.test(clave) || !["pdf", "xml"].includes(tipo)) return new Response("No existe.", { status: 404 });
-  const d = await env.DB.prepare("SELECT ruta, contenido FROM documentos WHERE clave_acceso=? AND tipo=?").bind(clave, tipo).first<{ ruta: string; contenido: ArrayBuffer }>();
+  let d = await env.DB.prepare("SELECT ruta, contenido FROM documentos WHERE clave_acceso=? AND tipo=?").bind(clave, tipo).first<{ ruta: string; contenido: ArrayBuffer | Uint8Array }>();
+  if (!d && tipo === "pdf") {
+    // El RIDE no se respalda (se regenera): si falta, se genera ahora a partir de la factura autorizada.
+    const s = await env.DB.prepare("SELECT id FROM solicitudes WHERE clave_acceso=? AND estado='AUTORIZADA'").bind(clave).first<{ id: string }>();
+    if (s) {
+      await guardarRide(env, (await obtenerSolicitud(env, s.id))!);
+      d = await env.DB.prepare("SELECT ruta, contenido FROM documentos WHERE clave_acceso=? AND tipo='pdf'").bind(clave).first<{ ruta: string; contenido: ArrayBuffer }>();
+    }
+  }
   if (!d) return new Response("No existe.", { status: 404 });
   const nombre = d.ruta.split("/").pop()!;
   return new Response(aBytes(d.contenido), {
@@ -164,11 +186,13 @@ async function vistaFirma(env: Env, nonce: string, mensaje?: string): Promise<Re
 <div class="banda info">FIRMA ELECTRÓNICA</div>
 ${mensaje ? `<div class="banda pendiente">${e(mensaje)}</div>` : ""}
 <div class="tarjeta">${filas({ "Estado": f.cargada ? `Cargada (${f.titular})` : "No cargada", "Válida hasta": f.validoHasta ? horaLegible(f.validoHasta) : "—" })}</div>
-${habilitada ? `<form method="post" enctype="multipart/form-data" class="tarjeta">
-<h2>Cargar archivo .p12</h2><p class="nota">El archivo y la contraseña se cifran y no se pueden volver a leer ni descargar.</p>
+${habilitada ? `<form id="form-firma" class="tarjeta">
+<h2>Cargar archivo .p12</h2><p class="nota">El archivo y la contraseña se abren en este iPad o iPhone y no se envían: solo se envía la firma ya abierta, que se guarda cifrada y no se puede volver a leer ni descargar.</p>
 <input type="file" name="p12" accept=".p12,.pfx,application/x-pkcs12" required><br><br>
-<input type="password" name="clave" autocomplete="off" placeholder="Contraseña de la firma" required style="width:100%;padding:12px;border-radius:12px">
-<button class="btn btn-aprobar">Cargar firma</button></form>`
+<input type="password" name="clave" autocomplete="off" placeholder="Contraseña de la firma" required>
+<button class="btn btn-aprobar">Cargar firma</button></form>
+<p id="estado-firma" class="nota" role="status"></p>
+<script nonce="${nonce}" src="/firma/cliente.js"></script>`
     : `<p class="nota">La carga de la firma está deshabilitada en esta fase.</p>`}
 <a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
 }
@@ -246,15 +270,16 @@ export default {
       });
     }
     if (ruta === "/respaldos" && req.method === "POST") {
-      const r = await crearRespaldo(env);
-      await auditar(env, actor, "respaldo_manual", null, r);
+      // Un lote incremental en su propia invocación (límite de CPU del plan gratuito).
+      const r = env.MOTOR ? await env.MOTOR.respaldo(0) : await crearRespaldo(env);
+      await auditar(env, actor, "respaldo_manual", null, r ?? { sin_cambios: true });
       return Response.redirect(`${url.origin}/respaldos`, 303);
     }
     if (ruta === "/respaldos" && req.method === "GET") {
-      const r = (await env.DB.prepare("SELECT id, creado_en, bytes, sha256 FROM respaldos ORDER BY creado_en DESC").all<{ id: string; creado_en: string; bytes: number; sha256: string }>()).results;
+      const r = (await env.DB.prepare("SELECT id, creado_en, bytes, sha256, filas FROM respaldos ORDER BY creado_en DESC LIMIT 200").all<{ id: string; creado_en: string; bytes: number; sha256: string; filas: number }>()).results;
       return pagina("Respaldos", `<div class="banda info">RESPALDOS CIFRADOS</div><div class="tarjeta">${
-        r.map((x) => `<div class="fila"><a class="k" href="/respaldos/${e(x.id)}">${e(horaLegible(x.creado_en))}</a><span class="v">${Math.ceil(x.bytes / 1024)} KB</span></div>`).join("") || "<p class='nota'>Sin respaldos todavía.</p>"
-      }</div><p class="nota">Se descifran con scripts/restaurar.mjs y la clave de respaldo que guardas fuera de Cloudflare.</p><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+        r.map((x) => `<div class="fila"><a class="k" href="/respaldos/${e(x.id)}">${e(horaLegible(x.creado_en))}</a><span class="v">${x.filas} cambios · ${Math.ceil(x.bytes / 1024)} KB</span></div>`).join("") || "<p class='nota'>Sin respaldos todavía.</p>"
+      }</div><p class="nota">Respaldos incrementales: cada lote guarda solo lo nuevo; todos juntos forman el respaldo completo. Se crean solos cada 2 minutos si hubo cambios. Se descifran con scripts/restaurar.mjs y la clave de respaldo que guardas fuera de Cloudflare. Los PDF se regeneran a partir de las facturas.</p><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
     }
     m = /^\/respaldos\/(respaldo-[A-Za-z0-9-]+)$/.exec(ruta);
     if (m && req.method === "GET") {
@@ -289,18 +314,19 @@ export default {
       return pagina("Diagnóstico SRI", `<div class="banda info">CONEXIÓN CON EL SRI (PRUEBAS)</div><div class="tarjeta">${filas(res)}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
     }
     if (ruta === "/firma" && req.method === "GET") return vistaFirma(env, nonce);
+    if (ruta === "/firma/cliente.js" && req.method === "GET") {
+      return new Response(firmaCliente, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+    }
     if (ruta === "/firma" && req.method === "POST") {
+      // Llega solo la clave y el certificado abiertos en el iPad; nunca el .p12 ni la contraseña.
       try {
-        const f = await req.formData();
-        const archivo = f.get("p12") as unknown as File | null;
-        const clave = String(f.get("clave") ?? "");
-        if (!archivo || typeof archivo === "string" || !clave) throw new Error("Falta el archivo o la contraseña.");
-        const r = await cargarFirma(env, new Uint8Array(await archivo.arrayBuffer()), clave);
+        if (!(req.headers.get("Content-Type") ?? "").startsWith("application/json")) throw new Error("Formato no admitido.");
+        const r = await cargarFirma(env, await req.json());
         await auditar(env, actor, "firma_cargada", null, { titular: r.titular, validoHasta: r.validoHasta });
-        return vistaFirma(env, nonce, "Firma cargada y verificada.");
+        return Response.json({ ok: true, mensaje: `Firma de ${r.titular} guardada y cifrada. Válida hasta ${horaLegible(r.validoHasta)}.` });
       } catch (err) {
-        // Nunca se registra la contraseña ni el archivo.
-        return vistaFirma(env, nonce, (err as Error).message.includes("deshabilitada") ? (err as Error).message : "No se pudo cargar la firma. Verifica el archivo y la contraseña.");
+        await auditar(env, actor, "firma_rechazada", null, { error: (err as Error).message });
+        return Response.json({ ok: false, mensaje: (err as Error).message }, { status: 400 });
       }
     }
 
@@ -308,8 +334,11 @@ export default {
   },
 
   async scheduled(evento: ScheduledController, env: Env, ctx: ExecutionContext) {
-    if (evento.cron === "0 8 * * *") ctx.waitUntil(crearRespaldo(env).then((r) => auditar(env, "sistema", "respaldo_diario", null, r)));
-    else ctx.waitUntil(procesarPendientes(env));
+    // Un solo cron (cada 2 min): continúa emisiones pendientes y crea un lote de respaldo si hubo cambios.
+    // Cada trabajo pesado corre en su propia invocación a través de MOTOR.
+    void evento;
+    ctx.waitUntil(procesarPendientes(env));
+    ctx.waitUntil(env.MOTOR ? env.MOTOR.respaldo(60).then(() => undefined) : crearRespaldo(env, 60).then(() => undefined));
   },
 } satisfies ExportedHandler<Env>;
 

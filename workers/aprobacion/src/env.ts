@@ -1,5 +1,7 @@
 export interface Env {
   DB: D1Database;
+  /** Enlace a este mismo Worker (entrypoint Motor): cada paso de la emisión corre en su propia invocación. */
+  MOTOR?: { paso(id: string): Promise<boolean>; respaldo(margenSegundos: number): Promise<unknown> };
   /** "local" solo en desarrollo. Cualquier otro valor exige Cloudflare Access. */
   ENTORNO?: string;
   /** Correo autorizado (Xavier). Variable del panel de Cloudflare, no del repositorio. */
