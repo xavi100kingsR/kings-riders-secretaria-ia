@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { writeFileSync, mkdtempSync } from "node:fs";
+import { writeFileSync, mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -161,19 +161,38 @@ ok(recibidos.length === 3, `el SRI recibió exactamente 3 comprobantes (${recibi
 
 // ---- 6. Respaldo cifrado ----
 ok((await fetch(`${APR}/respaldos`, { method: "POST", redirect: "manual", headers: { Origin: APR } })).status === 303, "respaldo cifrado creado");
-const lista = await (await fetch(`${APR}/respaldos`)).text();
-const idResp = /href="\/respaldos\/(respaldo-[^"]+)"/.exec(lista)[1];
-const bin = new Uint8Array(await (await fetch(`${APR}/respaldos/${idResp}`)).arrayBuffer());
-writeFileSync(join(dir, "r.krs"), bin);
+const RC = { ...process.env, RESPALDO_CLAVE: "clave-de-respaldo-ficticia-solo-para-pruebas-locales" };
+async function descargarLotes(carpeta) {
+  const ids = [...(await (await fetch(`${APR}/respaldos`)).text()).matchAll(/href="\/respaldos\/(respaldo-[^"]+)"/g)].map((x) => x[1]);
+  mkdirSync(carpeta, { recursive: true });
+  for (const i of ids) writeFileSync(join(carpeta, `${i}.krs`), new Uint8Array(await (await fetch(`${APR}/respaldos/${i}`)).arrayBuffer()));
+  return ids;
+}
+const ids1 = await descargarLotes(join(dir, "lotes1"));
+const bin = new Uint8Array(await (await fetch(`${APR}/respaldos/${ids1[0]}`)).arrayBuffer());
 ok(new TextDecoder().decode(bin.slice(0, 4)) === "KRS1" && !new TextDecoder().decode(bin).includes("Ficticio"), "el respaldo está cifrado");
-const salida = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "r.krs"), "--sql", join(dir, "r.sql")], { env: { ...process.env, RESPALDO_CLAVE: "clave-de-respaldo-ficticia-solo-para-pruebas-locales" }, encoding: "utf8" });
+const salida = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "lotes1")], { env: RC, encoding: "utf8" });
 const filas = JSON.parse(salida.slice(0, salida.lastIndexOf("}") + 1)).filas;
-ok(filas.clientes === 2 && filas.solicitudes === 5 && filas.documentos === 6, `restauración comprobada (${JSON.stringify(filas)})`);
+ok(filas.clientes === 2 && filas.solicitudes === 5 && filas.documentos === 3, `restauración de ${ids1.length} lote(s): XML autorizados sí, PDF se regeneran (${JSON.stringify(filas)})`);
+// Incremental: el siguiente lote trae solo lo nuevo (la auditoría del respaldo anterior).
+await fetch(`${APR}/respaldos`, { method: "POST", redirect: "manual", headers: { Origin: APR } });
+const ids2 = await descargarLotes(join(dir, "lotes2"));
+const nuevo = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "lotes2", `${ids2[0]}.krs`)], { env: RC, encoding: "utf8" });
+const fNuevo = JSON.parse(nuevo.slice(0, nuevo.lastIndexOf("}") + 1)).filas;
+ok(ids2.length === ids1.length + 1 && fNuevo.solicitudes === 0 && fNuevo.auditoria >= 1, `el lote nuevo solo incluye lo nuevo (${JSON.stringify(fNuevo)})`);
+const salida2 = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "lotes2"), "--sql", join(dir, "r.sql")], { env: RC, encoding: "utf8" });
+const res2 = JSON.parse(salida2.slice(0, salida2.lastIndexOf("}") + 1));
+ok(res2.lotes === ids2.length && res2.filas.solicitudes === 5 && res2.filas.auditoria > filas.auditoria, `restauración de todos los lotes (${res2.lotes} lotes, ${JSON.stringify(res2.filas)})`);
 try {
-  execFileSync("sqlite3", [join(dir, "r.db")], { input: execFileSync("cat", ["workers/aprobacion/migrations/0001_inicial.sql"]) + "\n" + execFileSync("cat", [join(dir, "r.sql")]) });
+  const migraciones = ["0001_inicial.sql", "0002_respaldo_incremental.sql"].map((f) => execFileSync("cat", [`workers/aprobacion/migrations/${f}`])).join("\n");
+  execFileSync("sqlite3", [join(dir, "r.db")], { input: migraciones + "\n" + execFileSync("cat", [join(dir, "r.sql")]) });
   const n = execFileSync("sqlite3", [join(dir, "r.db"), "SELECT count(*) FROM historial_facturas"], { encoding: "utf8" }).trim();
   ok(n === "3", "el respaldo se reconstruye en una base SQLite independiente (migración fuera de Cloudflare)");
-} catch (e) { console.log("  (sqlite3 no disponible para la prueba de migración)", e.message.slice(0, 80)); }
+} catch (e) { ok(false, "reconstrucción en SQLite: " + e.message.slice(0, 120)); }
+
+// El PDF no está en el respaldo: se regenera si falta (p. ej. tras restaurar).
+const pdfR = await fetch(fm.documentos.pdf.replace(/^https?:\/\/[^/]+/, APR));
+ok(pdfR.status === 200 && new TextDecoder().decode(new Uint8Array(await pdfR.arrayBuffer()).slice(0, 5)) === "%PDF-", "el RIDE se entrega (y se regenera si faltara)");
 
 console.log(fallos ? `\n${fallos} verificación(es) fallaron` : "\nTodas las verificaciones pasaron");
 process.exit(fallos ? 1 : 0);

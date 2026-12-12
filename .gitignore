@@ -11,3 +11,4 @@ respaldos/
 *.enc
 tests/.cert/
 *.whl
+workers/aprobacion/src/generado/

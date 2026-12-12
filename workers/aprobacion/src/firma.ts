@@ -1,6 +1,6 @@
 /**
- * Custodia de la firma electrónica. Al cargar el .p12 se extraen la clave privada y el certificado, se cifran
- * (AES-256-GCM) con FIRMA_KEK y la contraseña se descarta. FIRMA_KEK es
+ * Custodia de la firma electrónica. El .p12 se abre en el navegador de Xavier (cliente/firma-cliente.ts); aquí solo
+ * llegan la clave privada y el certificado, que se verifican y se cifran (AES-256-GCM) con FIRMA_KEK. FIRMA_KEK es
  * un secreto de Cloudflare que nunca se escribe en el repositorio ni en los registros.
  * Ninguna ruta permite leer o descargar la firma: solo cargarla y usarla para firmar.
  */
@@ -33,25 +33,55 @@ async function descifrar(k: CryptoKey, datos: ArrayBuffer | Uint8Array<ArrayBuff
 
 type Material = Omit<Certificado, "pkcs8" | "validoDesde" | "validoHasta"> & { pkcs8: string; validoDesde: string; validoHasta: string };
 
-export async function cargarFirma(env: Env, p12: Uint8Array, contrasena: string) {
+function deBase64(s: string): Uint8Array<ArrayBuffer> {
+  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+}
+
+function contiene(grande: Uint8Array, aguja: Uint8Array): boolean {
+  outer: for (let i = 0; i <= grande.length - aguja.length; i++) {
+    for (let j = 0; j < aguja.length; j++) if (grande[i + j] !== aguja[j]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+const b64url = (s: string) => s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/**
+ * Guarda la firma que el navegador de Xavier abrió localmente (el .p12 y su contraseña nunca llegan aquí).
+ * Solo usa operaciones nativas de WebCrypto (≈1 ms de CPU), compatible con el plan gratuito.
+ * Verifica que la clave privada firme y que corresponda al certificado antes de cifrarla y guardarla.
+ */
+export async function cargarFirma(env: Env, entrada: unknown) {
   if (env.PERMITIR_CARGA_FIRMA !== "si") throw new Error("La carga de la firma está deshabilitada hasta que Xavier la autorice.");
-  const cert = abrirP12(p12, contrasena); // valida contraseña y vigencia antes de guardar
-  if (cert.validoHasta < new Date()) throw new Error("El certificado está caducado.");
-  const material: Material = {
-    ...cert,
-    pkcs8: btoa(String.fromCharCode(...cert.pkcs8)),
-    validoDesde: cert.validoDesde.toISOString(),
-    validoHasta: cert.validoHasta.toISOString(),
-  };
+  const m = entrada as Partial<Material>;
+  const campos = ["pkcs8", "certDerBase64", "certSha1Base64", "issuerName", "serialDecimal", "modulusBase64", "exponentBase64", "titular", "validoDesde", "validoHasta"] as const;
+  for (const c of campos) if (typeof m[c] !== "string" || !m[c]) throw new Error(`Falta el dato ${c} de la firma.`);
+  const material = Object.fromEntries(campos.map((c) => [c, m[c]])) as Material;
+  if (!/^\d+$/.test(material.serialDecimal)) throw new Error("Número de serie inválido.");
+  const hasta = new Date(material.validoHasta);
+  if (isNaN(hasta.getTime()) || hasta < new Date()) throw new Error("El certificado está caducado.");
+
+  const certDer = deBase64(material.certDerBase64);
+  const sha1 = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-1", certDer))));
+  if (sha1 !== material.certSha1Base64) throw new Error("La huella del certificado no coincide.");
+  if (!contiene(certDer, deBase64(material.modulusBase64))) throw new Error("La clave pública no pertenece al certificado.");
+  // La clave privada debe firmar y su firma debe verificarse con la clave pública del certificado.
+  const privada = await crypto.subtle.importKey("pkcs8", deBase64(material.pkcs8), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-1" }, false, ["sign"]);
+  const publica = await crypto.subtle.importKey("jwk", { kty: "RSA", n: b64url(material.modulusBase64), e: b64url(material.exponentBase64), ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-1" }, false, ["verify"]);
+  const prueba = crypto.getRandomValues(new Uint8Array(32));
+  if (!(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", publica, await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privada, prueba), prueba))) {
+    throw new Error("La clave privada no corresponde al certificado.");
+  }
+
   const k = await claveMaestra(env);
   const cifrado = await cifrar(k, new TextEncoder().encode(JSON.stringify(material)), "firma-v1");
-  // La contraseña y el .p12 original no se guardan.
   await env.DB.prepare(
     `INSERT INTO firma (id, material_cifrado, titular, valido_hasta, cargado_en) VALUES (1,?,?,?,?)
      ON CONFLICT (id) DO UPDATE SET material_cifrado=excluded.material_cifrado, titular=excluded.titular, valido_hasta=excluded.valido_hasta, cargado_en=excluded.cargado_en`,
-  ).bind(cifrado, cert.titular, material.validoHasta, ahoraIso()).run();
+  ).bind(cifrado, material.titular, material.validoHasta, ahoraIso()).run();
   cache = undefined;
-  return { titular: cert.titular, validoHasta: material.validoHasta };
+  return { titular: material.titular, validoHasta: material.validoHasta };
 }
 
 let cache: { cert: Certificado; en: number } | undefined;
