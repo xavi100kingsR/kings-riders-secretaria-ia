@@ -7,9 +7,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { consultarAutorizacion, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type FormaPago } from "../../../packages/core/src";
 import type { Env } from "./env";
-
-/** Clave de acceso FICTICIA (RUC inexistente 0999999999001, ambiente 1 = pruebas) solo para el diagnóstico. */
-const CLAVE_DIAGNOSTICO = "1112202601099999999900110011010007770021234567814";
 import { verificarAcceso } from "./auth";
 import {
   auditar, buscarClientes, emisorDe, guardarCliente, historialCliente, listarSolicitudes, obtenerCliente, obtenerSolicitud,
@@ -20,6 +17,9 @@ import { cargarFirma, estadoFirma } from "./firma";
 import { crearRespaldo, exportarTodo } from "./respaldo";
 import { NOMBRE_ESTADO, filas, pagina, vistaAprobacion } from "./ui";
 import { aBytes, aleatorioBase64Url, escaparHtml as e, horaLegible } from "./util";
+
+/** Clave de acceso FICTICIA (RUC inexistente 0999999999001, ambiente 1 = pruebas) solo para el diagnóstico. */
+const CLAVE_DIAGNOSTICO = "1112202601099999999900110011010007770021234567814";
 
 // ---------------- API interna para la secretaría (Service Binding RPC) ----------------
 // Deliberadamente NO incluye: aprobar, decidir, firmar, emitir, enviar al SRI, cargar firma ni leer secretos.
