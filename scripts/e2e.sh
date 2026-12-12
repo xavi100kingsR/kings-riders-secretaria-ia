@@ -14,7 +14,7 @@ sleep 12
 npx wrangler dev -c workers/mcp/wrangler.jsonc --port 8788 --ip 127.0.0.1 --inspector-port 9232 > /tmp/kr/mcp.log 2>&1 &
 sleep 15
 set +e
-node tests/e2e-local.mjs; r=$?; [ -n "${MANTENER:-}" ] && exit $r
-r=$?
+node tests/e2e-local.mjs; r=$?
+if [ -n "${MANTENER:-}" ]; then exit $r; fi
 pkill -f "wrangler dev"
 exit $r
