@@ -204,7 +204,9 @@ const proveedores = await cf("GET", `${A}/access/identity_providers`).catch(() =
 if (!proveedores.some((p) => p.type === "onetimepin")) {
   await cf("POST", `${A}/access/identity_providers`, { name: "Código por correo", type: "onetimepin", config: {} })
     .then(() => log("- Access: inicio de sesión con código por correo activado"))
-    .catch((e) => fallar(`No se pudo activar el inicio de sesión por código de correo en Access: ${e.message}`));
+    // Zero Trust ofrece el código por correo por defecto en cuentas nuevas; si no se puede crear aquí, se continúa
+    // y la verificación final confirma que Access exige iniciar sesión.
+    .catch((e) => log(`- ℹ️ Access: no se creó el proveedor "código por correo" (${e.message}); se usa el predeterminado de Zero Trust`));
 }
 const politicaCuerpo = { name: NOMBRES.politica, decision: "allow", include: [{ email: { email: ADMIN_EMAIL } }], session_duration: "24h" };
 const politicas = await cf("GET", `${A}/access/policies?per_page=100`);
