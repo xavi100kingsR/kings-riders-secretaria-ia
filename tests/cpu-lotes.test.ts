@@ -21,8 +21,11 @@ medir("CPU por invocación (lote de 100 facturas)", () => {
       direccion: "Calle Ficticia", correo: `c${i}@example.com`,
     }));
     const r: Record<string, number> = {};
-    r["preparar 100 versiones"] = await ms(async () => {
-      for (const c of clientes) await construirVersion(env, EMISOR_FICTICIO, c, { precioUnitario: "45.50", formaPago: "20", descripcionAdicional: "Enero 2027" });
+    // Se prepara en partes de 20 facturas, cada una en su propia invocación (MOTOR.versiones).
+    await crypto.subtle.digest("SHA-256", new Uint8Array(1)); // inicialización interna de Node, no existe en Workers
+    await new Response("x").text();
+    r["preparar 20 versiones (una parte)"] = await ms(async () => {
+      for (const c of clientes.slice(0, 20)) await construirVersion(env, EMISOR_FICTICIO, c, { precioUnitario: "45.50", formaPago: "20", descripcionAdicional: "Enero 2027" });
     });
     const items = clientes.map((c, i) => ({ id: `FAC-20261214-${i}`, n: i + 1, cliente: c.nombre, identificacion: c.identificacion, correo: c.correo, valor: "$45.50", centavos: 4550, formaPago: "20 — Otros", descripcion: "Enero 2027", descuento: null, alerta: null }));
     r["página de aprobación (100)"] = await ms(() => vistaAprobacionLote({ id: "LOTE-X", version: "0".repeat(64), expira: new Date().toISOString(), total: "$4550.00", comunes: {}, items, nonce: "n" }));
