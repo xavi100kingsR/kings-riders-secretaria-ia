@@ -119,7 +119,7 @@ export class PdfSimple {
       `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>`,
       `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>`,
       `<< /Length ${contenido.length} >>\nstream\n${contenido}\nendstream`,
-      `<< /Title ${literal(aWinAnsi(meta.titulo))} /Author ${literal(aWinAnsi(meta.autor))} /Producer (Kings Riders Secretaria IA) /CreationDate (${fechaPdf}) >>`,
+      `<< /Title ${literal(aWinAnsi(meta.titulo))} /Author ${literal(aWinAnsi(meta.autor))} /Producer (Comprobante electronico) /CreationDate (${fechaPdf}) >>`,
     ];
     let pdf = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
     const offsets: number[] = [];

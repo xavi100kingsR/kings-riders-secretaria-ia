@@ -5,14 +5,14 @@
  * - Expone a la secretaría (conector MCP) una API interna SIN funciones de aprobar, firmar o emitir.
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { consultarAutorizacion, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type Emisor, type FormaPago } from "../../../packages/core/src";
+import { consultarAutorizacion, resolverBaseUrl, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type Emisor, type FormaPago, REGIMENES, leyendaDeRegimen, type Regimen } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { verificarAcceso } from "./auth";
 import {
   auditar, buscarClientes, emisorConfigurado, emisorDe, guardarEmisor, guardarCliente, historialCliente, listarSolicitudes, obtenerCliente, obtenerSolicitud,
   posiblesDuplicados, prepararSolicitud, previsualizacion, type Cliente, type PedidoFactura,
 } from "./datos";
-import { decidir, guardarRide, pasoEmision, procesar, procesarPendientes, type Decision } from "./emision";
+import { decidir, guardarRide, opcionesSri, pasoEmision, procesar, procesarPendientes, type Decision } from "./emision";
 import { cargarFirma, estadoFirma } from "./firma";
 import firmaCliente from "./generado/firma-cliente";
 import { crearRespaldo, exportarTodo } from "./respaldo";
@@ -186,15 +186,50 @@ async function vistaSolicitud(env: Env, id: string, nonce: string): Promise<Resp
   const docs = s.estado === "AUTORIZADA"
     ? `<a class="btn btn-aprobar" href="/documento/${e(s.clave_acceso!)}/pdf">Descargar RIDE (PDF)</a><a class="btn btn-sec" href="/documento/${e(s.clave_acceso!)}/xml">Descargar XML autorizado</a>`
     : "";
+  const evidencia = s.clave_acceso
+    ? `<a class="btn btn-sec" href="/solicitud/${e(s.id)}/sri">Comprobar ahora en el SRI y ver evidencias</a>`
+    : "";
   return pagina("Estado de la factura", `
 <div class="banda ${est.c}">${e(est.t)}</div>
 ${Object.keys(resultado).length ? `<div class="tarjeta"><h2>Resultado</h2>${filas(resultado)}</div>` : ""}
 ${docs}
+${evidencia}
 ${reintento}
 ${s.lote_id ? `<a class="btn btn-sec" href="/lotes/${e(s.lote_id)}">Ver el lote ${e(s.lote_id)}</a>` : ""}
 <div class="tarjeta"><h2>Datos</h2>${filas(previsualizacion(emisor, datos))}</div>
 <p class="nota">Solicitud ${e(s.id)}${enCurso ? " · Esta página se actualiza sola" : ""}</p>
 <a class="btn btn-sec" href="/">Ir al panel</a>`, nonce, { refrescar: enCurso ? 5 : undefined });
+}
+
+/**
+ * Evidencia de autorización: consulta EN VIVO al servicio web oficial del SRI con la clave de acceso (solo lectura,
+ * no envía nada) y lista las respuestas SOAP originales guardadas en cada paso de la emisión.
+ */
+async function vistaEvidenciaSri(env: Env, id: string, actor: string, nonce: string): Promise<Response> {
+  const s = await obtenerSolicitud(env, id);
+  if (!s || !s.clave_acceso) return new Response("No encontrado", { status: 404 });
+  const vivo: Record<string, string> = { "Servicio consultado": `${resolverBaseUrl(opcionesSri(env))}/AutorizacionComprobantesOffline`, "Clave de acceso": s.clave_acceso };
+  try {
+    const a = await consultarAutorizacion(s.clave_acceso, opcionesSri(env));
+    vivo["Estado según el SRI"] = a.estado;
+    if (a.estado === "AUTORIZADO") {
+      vivo["Número de autorización"] = a.numeroAutorizacion;
+      vivo["Fecha y hora de autorización"] = a.fechaAutorizacion;
+      vivo["Ambiente según el SRI"] = a.ambiente;
+      vivo["¿El SRI tiene exactamente el XML que se firmó?"] = s.xml_firmado && a.comprobante.trim() === s.xml_firmado.trim() ? "SÍ, idéntico" : "NO — revisar";
+    } else if (a.mensajes.length) vivo["Mensajes"] = a.mensajes.map((x) => `${x.identificador} ${x.mensaje}`).join("; ");
+  } catch (err) {
+    vivo["Estado según el SRI"] = `No se pudo consultar: ${(err as Error).message}`;
+  }
+  await auditar(env, actor, "evidencia_sri_consultada", id, { estado: vivo["Estado según el SRI"] });
+  const guardadas = (await env.DB.prepare("SELECT id, operacion, estado, en, sha256 FROM respuestas_sri WHERE clave_acceso = ? ORDER BY id")
+    .bind(s.clave_acceso).all<{ id: number; operacion: string; estado: string; en: string; sha256: string }>()).results;
+  const lista = guardadas.map((r) => `<div class="fila lista"><a class="k" href="/solicitud/${e(id)}/sri/${r.id}">${e(r.operacion === "recepcion" ? "Recepción" : "Autorización")}: ${e(r.estado ?? "")}<br><small>${e(horaLegible(r.en))}</small></a><span class="v"><small>SHA-256 ${e(r.sha256.slice(0, 16))}…</small></span></div>`).join("");
+  return pagina("Evidencia del SRI", `<div class="banda info">CONSULTA DIRECTA AL SRI (AHORA)</div>
+<div class="tarjeta">${filas(vivo)}</div>
+<div class="tarjeta"><h2>Respuestas originales del SRI guardadas</h2>${lista || "<p class='nota'>Las facturas emitidas antes de esta función no tienen respuestas guardadas; la consulta de arriba es la evidencia directa.</p>"}</div>
+<p class="nota">Cualquier persona puede repetir esta consulta en el portal del SRI con la clave de acceso. En producción, las facturas autorizadas aparecen además en SRI en Línea → Facturación electrónica → Consultas → Comprobantes electrónicos emitidos (y el cliente las ve en «recibidos»).</p>
+<a class="btn btn-sec" href="/solicitud/${e(id)}">Volver a la factura</a>`, nonce);
 }
 
 async function documento(env: Env, clave: string, tipo: string): Promise<Response> {
@@ -230,7 +265,8 @@ async function vistaEmisor(env: Env, nonce: string, mensaje?: string, borrador?:
   return pagina("Datos del emisor", `
 <div class="banda info">DATOS DEL EMISOR</div>
 ${mensaje ? `<div class="banda pendiente">${e(mensaje)}</div>` : ""}
-<div class="tarjeta">${filas({ "Estado": configurado ? "Configurado por Xavier" : "Emisor FICTICIO de pruebas (aún no configurado)", "Ambiente": "PRUEBAS (producción bloqueada)" })}</div>
+${configurado && actual && !actual.regimen ? `<div class="banda mal">FALTA ELEGIR EL RÉGIMEN TRIBUTARIO: sin él no se pueden preparar facturas (la leyenda RIMPE es obligatoria si aplica).</div>` : ""}
+<div class="tarjeta">${filas({ "Estado": configurado ? "Configurado por Xavier" : "Emisor FICTICIO de pruebas (aún no configurado)", "Régimen": actual?.regimen ? REGIMENES[actual.regimen] : "—", "Leyenda en XML y RIDE": actual?.contribuyenteRimpe ?? "(ninguna)", "Ambiente": "PRUEBAS (producción bloqueada)" })}</div>
 <form method="post" class="tarjeta">
 <p class="nota">Estos datos van en cada factura enviada al SRI. Se guardan en la base privada de la secretaría, no en GitHub ni en el chat. Claude no puede cambiarlos.</p>
 ${campo("ruc", "RUC (13 dígitos)", 'inputmode="numeric" maxlength="13" required')}
@@ -241,7 +277,7 @@ ${campo("dirEstablecimiento", "Dirección del establecimiento", "required")}
 ${campo("estab", "Establecimiento", 'inputmode="numeric" maxlength="3" required')}
 ${campo("ptoEmi", "Punto de emisión (el 100 es del Facturador SRI y no se permite)", 'inputmode="numeric" maxlength="3" required')}
 <label class="nota">Obligado a llevar contabilidad</label><select name="obligadoContabilidad"><option value="NO"${d.obligadoContabilidad !== "SI" ? " selected" : ""}>NO</option><option value="SI"${d.obligadoContabilidad === "SI" ? " selected" : ""}>SI</option></select><br><br>
-${campo("contribuyenteRimpe", "Leyenda RIMPE (solo si aplica, p. ej. CONTRIBUYENTE RÉGIMEN RIMPE)")}
+<label class="nota">Régimen tributario (como en tu RUC). Define la leyenda obligatoria del XML y del RIDE.</label><select name="regimen" required><option value="">— Elige tu régimen —</option>${(Object.keys(REGIMENES) as Regimen[]).map((r) => `<option value="${r}"${d.regimen === r ? " selected" : ""}>${e(REGIMENES[r])}${leyendaDeRegimen(r) ? ` → «${e(leyendaDeRegimen(r)!)}»` : ""}</option>`).join("")}</select><br><br>
 ${campo("contribuyenteEspecial", "Contribuyente especial: número de resolución (solo si aplica)")}
 ${campo("agenteRetencion", "Agente de retención: número de resolución (solo si aplica)")}
 <label><input type="checkbox" name="confirmo" value="si"> Confirmo que estos datos son correctos</label><br><br>
@@ -446,6 +482,16 @@ export default {
       return Response.redirect(`${url.origin}/solicitud/${m[1]}`, 303);
     }
 
+    m = /^\/solicitud\/([A-Za-z0-9-]+)\/sri$/.exec(ruta);
+    if (m && req.method === "GET") return vistaEvidenciaSri(env, m[1], actor, nonce);
+    m = /^\/solicitud\/([A-Za-z0-9-]+)\/sri\/(\d+)$/.exec(ruta);
+    if (m && req.method === "GET") {
+      const r = await env.DB.prepare("SELECT r.* FROM respuestas_sri r JOIN solicitudes s ON s.clave_acceso = r.clave_acceso WHERE s.id = ? AND r.id = ?")
+        .bind(m[1], Number(m[2])).first<{ respuesta: string; operacion: string; id: number }>();
+      if (!r) return new Response("No encontrado", { status: 404 });
+      return new Response(r.respuesta, { headers: { "Content-Type": "application/xml; charset=utf-8", "Content-Disposition": `attachment; filename="respuesta-sri-${r.operacion}-${r.id}.xml"`, "Cache-Control": "no-store" } });
+    }
+
     const respLote = await rutasLote(req, env, ctx, ruta, actor, nonce);
     if (respLote) return respLote;
 
@@ -514,13 +560,15 @@ export default {
         ruc: v("ruc").replace(/\D/g, ""), razonSocial: v("razonSocial").toUpperCase(), nombreComercial: v("nombreComercial"),
         dirMatriz: v("dirMatriz"), dirEstablecimiento: v("dirEstablecimiento"), estab: v("estab"), ptoEmi: v("ptoEmi"),
         obligadoContabilidad: v("obligadoContabilidad") === "SI" ? "SI" : "NO",
-        ...(v("contribuyenteRimpe") ? { contribuyenteRimpe: v("contribuyenteRimpe") } : {}),
+        ...(v("regimen") in REGIMENES ? { regimen: v("regimen") as Regimen } : {}),
+        ...(v("regimen") in REGIMENES && leyendaDeRegimen(v("regimen") as Regimen) ? { contribuyenteRimpe: leyendaDeRegimen(v("regimen") as Regimen) } : {}),
         ...(v("contribuyenteEspecial") ? { contribuyenteEspecial: v("contribuyenteEspecial") } : {}),
         ...(v("agenteRetencion") ? { agenteRetencion: v("agenteRetencion") } : {}),
       };
       try {
         if (!e.razonSocial || !e.dirMatriz || !e.dirEstablecimiento) throw new Error("Completa razón social y direcciones.");
         if (v("confirmo") !== "si") throw new Error("Marca la confirmación de que los datos son correctos.");
+        if (!e.regimen) throw new Error("Elige tu régimen tributario.");
         await guardarEmisor(env, e, actor);
         return vistaEmisor(env, nonce, "Datos del emisor guardados. Se usarán en las próximas facturas (ambiente de PRUEBAS).");
       } catch (err) {

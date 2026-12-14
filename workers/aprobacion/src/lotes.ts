@@ -13,11 +13,11 @@
  *   facturas y de tiempo; lo que falte lo continúa la siguiente ronda (página abierta o cron cada 2 minutos).
  */
 import {
-  aCentavos, crc32, detectarTipo, formato, FORMAS_PAGO, normalizarIdentificacion, numeroFactura, type DatosFactura, type FormaPago,
+  aCentavos, AMBIENTE, crc32, detectarTipo, formato, FORMAS_PAGO, normalizarIdentificacion, numeroFactura, type DatosFactura, type FormaPago,
 } from "../../../packages/core/src";
 import type { Env } from "./env";
 import {
-  auditar, buscarClientes, construirVersion, emisorDe, ESTADOS_ACTIVOS, obtenerSolicitud, type Cliente, type Solicitud,
+  auditar, buscarClientes, faltaRegimen, construirVersion, emisorDe, ESTADOS_ACTIVOS, obtenerSolicitud, type Cliente, type Solicitud,
 } from "./datos";
 import { guardarRide, procesar } from "./emision";
 import { aBytes, ahoraIso, aleatorioBase64Url, fechaEcuador, finDelDiaEcuador, iguales, jsonCanonico, sha256Hex } from "./util";
@@ -243,6 +243,8 @@ export async function prepararLote(env: Env, items: ItemLote[], origen: string, 
   if (!Array.isArray(items) || !items.length) return { ok: false as const, errores: ["El lote está vacío."] };
   if (items.length > MAX_FACTURAS_LOTE) return { ok: false as const, errores: [`Máximo ${MAX_FACTURAS_LOTE} facturas por lote. Divide el lote.`] };
   if (!["texto", "voz", "excel"].includes(origen)) return { ok: false as const, errores: ["Origen inválido (texto, voz o excel)."] };
+  const sinRegimen = await faltaRegimen(env);
+  if (sinRegimen) return { ok: false as const, errores: [sinRegimen] };
   const registrados = await clientesPorId(env, items.map((i) => normalizarIdentificacion(String(i.identificacion ?? ""))));
   const errores: string[] = [];
   const pendientes: { n: number; cliente: Cliente; item: ItemLote }[] = [];
@@ -298,9 +300,9 @@ export async function prepararLote(env: Env, items: ItemLote[], origen: string, 
     ...facturas.map((f) =>
       env.DB.prepare(
         // Sin enlace propio (token_hash NULL): se deciden únicamente desde la página del lote.
-        `INSERT INTO solicitudes (id, identificacion, datos_json, version_hash, total_centavos, campo_valor, estado, token_expira, creado_en, actualizado_en, lote_id, lote_orden)
-         VALUES (?,?,?,?,?,?,'PENDIENTE',?,?,?,?,?)`,
-      ).bind(f.id, f.cliente.identificacion, f.datosJson, f.versionHash, f.total, f.datos.campoAdicionalValor, expira, ahora, ahora, loteId, f.orden)),
+        `INSERT INTO solicitudes (id, identificacion, datos_json, version_hash, total_centavos, campo_valor, estado, token_expira, creado_en, actualizado_en, lote_id, lote_orden, ambiente)
+         VALUES (?,?,?,?,?,?,'PENDIENTE',?,?,?,?,?,?)`,
+      ).bind(f.id, f.cliente.identificacion, f.datosJson, f.versionHash, f.total, f.datos.campoAdicionalValor, expira, ahora, ahora, loteId, f.orden, AMBIENTE)),
   ]);
   await auditar(env, actor, "lote_preparado", null, {
     lote: loteId, origen, cantidad: facturas.length, total, versionLote,

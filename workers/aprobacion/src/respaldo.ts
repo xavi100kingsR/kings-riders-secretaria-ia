@@ -11,7 +11,7 @@
 import type { Env } from "./env";
 import { ahoraIso, sha256Hex } from "./util";
 
-const TABLAS = ["clientes", "clientes_versiones", "lotes", "solicitudes", "secuenciales", "documentos", "auditoria"] as const;
+const TABLAS = ["clientes", "clientes_versiones", "lotes", "solicitudes", "secuenciales", "documentos", "respuestas_sri", "auditoria"] as const;
 export const VERSION_RESPALDO = 2;
 
 function aBase64(b: ArrayBuffer | Uint8Array): string {
@@ -80,6 +80,7 @@ const FUENTES: Fuente[] = [
   { tabla: "lotes", ts: "actualizado_en", id: "id" },
   { tabla: "solicitudes", ts: "actualizado_en", id: "id" },
   { tabla: "documentos", ts: "creado_en", id: "clave_acceso", filtro: "tipo = 'xml'" },
+  { tabla: "respuestas_sri", id: "id" },
   { tabla: "auditoria", id: "id" },
 ];
 

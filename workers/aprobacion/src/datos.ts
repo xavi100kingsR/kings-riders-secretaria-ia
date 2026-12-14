@@ -1,7 +1,7 @@
 /** Acceso a la base de datos: clientes, solicitudes y auditoría. */
 import { rucValido,
   calcularTotales, validarDatos, detectarTipo, normalizarIdentificacion, FORMAS_PAGO, CAMPO_ADICIONAL_ENSENANZA,
-  aCentavos, formato, verificarEmisor, type DatosFactura, type Emisor, type FormaPago, type TipoIdentificacion,
+  aCentavos, formato, verificarEmisor, AMBIENTE, type DatosFactura, type Emisor, type FormaPago, type TipoIdentificacion,
 } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { ahoraIso, aleatorioBase64Url, fechaEcuador, finDelDiaEcuador, jsonCanonico, nuevoId, sha256Hex } from "./util";
@@ -145,6 +145,7 @@ export interface Solicitud {
   total_centavos: number;
   campo_valor: string;
   estado: string;
+  ambiente: string;
   token_hash: string | null;
   token_expira: string | null;
   token_usado: number;
@@ -216,7 +217,15 @@ export async function construirVersion(env: Env, emisor: Emisor, cliente: Client
 }
 
 /** Crea la versión inmutable y un enlace de aprobación de un solo uso. No emite nada. */
+/** Un emisor real guardado sin elegir régimen podría omitir la leyenda RIMPE obligatoria: no se preparan facturas. */
+export async function faltaRegimen(env: Env): Promise<string | null> {
+  if (!(await emisorConfigurado(env))) return null;
+  return (await emisorDe(env)).regimen ? null : "Falta elegir el régimen tributario en Panel → Datos del emisor (define la leyenda RIMPE). Xavier debe guardarlo antes de preparar facturas.";
+}
+
 export async function prepararSolicitud(env: Env, p: PedidoFactura, actor: string) {
+  const sinRegimen = await faltaRegimen(env);
+  if (sinRegimen) return { ok: false as const, errores: [sinRegimen] };
   const emisor = await emisorDe(env);
   const cliente = await obtenerCliente(env, p.identificacion);
   if (!cliente) return { ok: false as const, errores: ["El cliente no está registrado. Regístralo primero con sus datos confirmados."] };
@@ -244,11 +253,11 @@ export async function prepararSolicitud(env: Env, p: PedidoFactura, actor: strin
 
   const stmts = [
     env.DB.prepare(
-      `INSERT INTO solicitudes (id, corrige_a, identificacion, datos_json, version_hash, total_centavos, campo_valor, estado, token_hash, token_expira, creado_en, actualizado_en, lote_id, lote_orden)
-       VALUES (?,?,?,?,?,?,?, 'PENDIENTE', ?,?,?,?,?,?)`,
+      `INSERT INTO solicitudes (id, corrige_a, identificacion, datos_json, version_hash, total_centavos, campo_valor, estado, token_hash, token_expira, creado_en, actualizado_en, lote_id, lote_orden, ambiente)
+       VALUES (?,?,?,?,?,?,?, 'PENDIENTE', ?,?,?,?,?,?,?)`,
     ).bind(id, p.corrigeA ?? null, cliente.identificacion, datosJson, versionHash, totales.total, datos.campoAdicionalValor, await sha256Hex(token), expira.toISOString(), ahora, ahora,
       // Una corrección de una factura de un lote sigue perteneciendo a ese lote (mismo lugar en el resumen).
-      previa?.lote_id ?? null, previa?.lote_orden ?? null),
+      previa?.lote_id ?? null, previa?.lote_orden ?? null, AMBIENTE),
   ];
   // Una corrección invalida la aprobación anterior.
   if (p.corrigeA) {
