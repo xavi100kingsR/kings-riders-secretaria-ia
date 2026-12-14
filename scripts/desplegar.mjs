@@ -84,7 +84,7 @@ async function verificarToken() {
     ["Workers (scripts)", `${A}/workers/scripts`],
     ["D1", `${A}/d1/database`],
     ["KV", `${A}/storage/kv/namespaces`],
-    ["Access: organización (Zero Trust)", `${A}/access/organizations`],
+    ["Access: organización (Zero Trust)", `${A}/access/organizations`, true],
     ["Access: aplicaciones", `${A}/access/apps`],
     ["Access: políticas", `${A}/access/policies`],
     ["Access: proveedores de identidad", `${A}/access/identity_providers`],
@@ -93,9 +93,8 @@ async function verificarToken() {
   for (const [nombre, ruta, opcional] of pruebas) {
     try { await cf("GET", ruta); log(`- ✅ ${nombre}`); }
     catch (e) {
-      const sinSub = opcional && /subdomain/i.test(e.message);
-      if (!sinSub) ok = false;
-      log(`- ${sinSub ? "ℹ️" : "❌"} ${nombre}: ${sinSub ? "aún sin subdominio (el despliegue lo crea)" : e.message}`);
+      if (!opcional) ok = false;
+      log(`- ${opcional ? "ℹ️" : "❌"} ${nombre}: ${opcional ? "no legible con este token; el despliegue lo resuelve sin este permiso" : e.message}`);
     }
   }
   log(ok ? "\nEl token tiene los permisos necesarios. Faltan solo los secretos ADMIN_EMAIL y RESPALDO_CLAVE." : "\nRevisa los permisos marcados con ❌ en el token.");
@@ -150,8 +149,8 @@ async function esperar(url, prueba, intentos = Number(process.env.VERIFICAR_INTE
     try {
       const r = await fetch(url, { redirect: "manual" });
       const t = await r.text();
-      ultimo = `HTTP ${r.status} ${t.slice(0, 160)}`;
-      if (prueba(r, t)) return { ok: true, detalle: ultimo };
+      ultimo = `HTTP ${r.status} ${r.headers.get("location") ?? ""} ${t.slice(0, 160)}`;
+      if (prueba(r, t)) return { ok: true, detalle: ultimo, location: r.headers.get("location") ?? "" };
     } catch (e) { ultimo = e.message; }
     await new Promise((res) => setTimeout(res, 5000));
   }
@@ -197,8 +196,9 @@ else log(`- KV \`${NOMBRES.kv}\`: ya existía`);
 
 // ---------- 3. Cloudflare Access (solo el correo de Xavier) ----------
 const org = await cf("GET", `${A}/access/organizations`).catch(() => null);
-if (!org?.auth_domain) fallar("Cloudflare Zero Trust no está activado en la cuenta (o el token no tiene permiso de lectura de Access). Actívalo con el plan Free y vuelve a ejecutar.");
-const equipo = org.auth_domain;
+// El dominio del equipo de Access se lee de la API si el token puede; si no, se descubre después del despliegue
+// a partir de la redirección de inicio de sesión de Access (no requiere permisos adicionales).
+let equipo = org?.auth_domain ?? "";
 // Inicio de sesión con código de un solo uso enviado al correo (sin contraseñas nuevas).
 const proveedores = await cf("GET", `${A}/access/identity_providers`).catch(() => []);
 if (!proveedores.some((p) => p.type === "onetimepin")) {
@@ -252,6 +252,16 @@ try {
     escribir(rutaApr, cfgApr);
   }
   wrangler(["deploy", "-c", rutaApr]);
+  if (!equipo) {
+    const r = await esperar(`${URL_APR}/`, (res) => /[a-z0-9-]+\.cloudflareaccess\.com/.test(res.headers.get("location") ?? ""));
+    equipo = /([a-z0-9-]+\.cloudflareaccess\.com)/.exec(r.detalle + " " + (r.location ?? ""))?.[1] ?? "";
+    if (!equipo) fallar(`No se pudo determinar el dominio del equipo de Zero Trust (${r.detalle}). ¿Está activado Zero Trust en la cuenta?`);
+    log(`- Dominio de Zero Trust detectado: ${equipo}`);
+    cfgApr.vars.ACCESS_TEAM_DOMAIN = equipo;
+    cfgMcp.vars.ACCESS_TEAM_DOMAIN = equipo;
+    escribir(rutaApr, cfgApr);
+    wrangler(["deploy", "-c", rutaApr]);
+  }
   log(`- Worker \`${NOMBRES.aprobacion}\` desplegado: ${URL_APR}`);
 
   // Secretos: FIRMA_KEK se genera aquí una sola vez y nadie la ve; RESPALDO_CLAVE la guarda Xavier.
