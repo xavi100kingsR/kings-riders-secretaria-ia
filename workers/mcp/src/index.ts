@@ -10,6 +10,8 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { verificarAcceso } from "../../aprobacion/src/auth";
 import type { SecretariaAPI } from "../../aprobacion/src/index";
 import { HERRAMIENTAS, ejecutarHerramienta } from "./herramientas";
+import { SRI_PRUEBAS } from "../../../packages/core/src/sri";
+import { PRODUCCION_HABILITADA } from "../../../packages/core/src/factura";
 
 export interface Env {
   SECRETARIA: Service<SecretariaAPI>;
@@ -153,8 +155,28 @@ function crearProveedor(base: string) {
   } as never);
 }
 
+// Estado público y sin datos: confirma desde la red de Cloudflare que el ambiente de PRUEBAS del SRI responde.
+// Lo usa la verificación automática del despliegue. Resultado en caché 5 min para no cargar al SRI.
+let cacheSalud: { en: number; cuerpo: string } | undefined;
+async function salud(): Promise<Response> {
+  if (!cacheSalud || Date.now() - cacheSalud.en > 300_000) {
+    const sri: Record<string, string> = {};
+    for (const s of ["RecepcionComprobantesOffline", "AutorizacionComprobantesOffline"]) {
+      try {
+        const r = await fetch(`${SRI_PRUEBAS}/${s}?wsdl`, { signal: AbortSignal.timeout(15000) });
+        sri[s] = r.ok && (await r.text()).includes("definitions") ? "OK" : `HTTP ${r.status}`;
+      } catch (e) {
+        sri[s] = `FALLA: ${(e as Error).message}`;
+      }
+    }
+    cacheSalud = { en: Date.now(), cuerpo: JSON.stringify({ servicio: "ok", ambiente: "PRUEBAS", produccion: PRODUCCION_HABILITADA, sri_pruebas: sri }) };
+  }
+  return new Response(cacheSalud.cuerpo, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+}
+
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContext) {
+    if (new URL(req.url).pathname === "/salud" && req.method === "GET") return salud();
     // La URL pública se fija en el panel (URL_PUBLICA); en local se usa la del propio servidor.
     const base = (env.URL_PUBLICA ?? new URL(req.url).origin).replace(/\/$/, "");
     proveedor ??= crearProveedor(base);
