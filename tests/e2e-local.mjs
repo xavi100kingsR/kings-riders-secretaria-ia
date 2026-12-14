@@ -122,6 +122,38 @@ try {
 } catch (e) { ok(false, "firma producida en workerd inválida: " + e.stderr); }
 ok(comprobante.includes("<ptoEmi>101</ptoEmi>") && comprobante.includes("<precioUnitario>50.00</precioUnitario>") && comprobante.includes('nombre="Enseñanza y clases de ciclismo"'), "XML con los parámetros aprobados");
 ok(JSON.parse(await tool("historial_cliente", { identificacion: cedula })).length === 1, "historial del cliente actualizado");
+// ---- Envío por correo (servidor SMTP de prueba local) ----
+const ADMIN = /^ADMIN_EMAIL=(.*)$/m.exec(readFileSync("workers/aprobacion/.dev.vars", "utf8"))[1].trim();
+const formPost = (ruta, campos) => fetch(`${APR}${ruta}`, { method: "POST", redirect: "manual", headers: { Origin: APR, "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(campos) });
+const bloqueado = await (await formPost(`/solicitud/${p2.id}/enviar`, { destinatario: "ficticio@example.com" })).text();
+ok(bloqueado.includes("PRUEBAS"), "en PRUEBAS no se envían facturas a clientes, solo a Xavier");
+const cfg = { remitente: "club.ficticio@example.com", nombre: "BMX KINGS RIDERS ECUADOR", clave: "abcd efgh ijkl mnop", automatico: "si" };
+ok((await (await formPost("/configuracion/correo", cfg)).text()).includes("guardada"), "configuración de correo guardada");
+const vistaCfg = await (await fetch(`${APR}/configuracion/correo`)).text();
+ok(vistaCfg.includes("Guardada (cifrada)") && !vistaCfg.includes("abcdefghijklmnop") && !vistaCfg.includes("abcd efgh"), "la contraseña de aplicación queda cifrada y nunca se muestra");
+const esperarEnvio = async (n) => { let t = ""; for (let i = 0; i < 20; i++) { await esperar(500); t = await (await fetch(`${APR}/solicitud/${p2.id}`)).text(); if ((t.match(/<span class="chip">(ENVIADO|ERROR)<\/span>/g) ?? []).length >= n) break; } return t; };
+ok((await formPost(`/solicitud/${p2.id}/enviar`, { destinatario: ADMIN })).status === 303, "envío solicitado");
+let vistaEnv = await esperarEnvio(1);
+ok(vistaEnv.includes(">ENVIADO<"), "el correo con RIDE y XML se envió y quedó registrado");
+const emls = readdirSync("/tmp/kr/smtp").filter((f) => f.endsWith(".eml")).sort();
+const eml = readFileSync(join("/tmp/kr/smtp", emls[emls.length - 1]), "latin1");
+ok(eml.includes("Subject: [PRUEBAS - SIN VALIDEZ TRIBUTARIA] Factura 001-101-000000001") && eml.includes(`To: <${ADMIN}>`), "asunto con el número de factura y marca de pruebas");
+const adj = (nombre) => Buffer.from(new RegExp(`filename="${nombre}"\\r\\n\\r\\n([A-Za-z0-9+/=\\r\\n]+?)\\r\\n--`).exec(eml)[1].replace(/\r\n/g, ""), "base64");
+const pdfCorreo = adj("Factura-001-101-000000001.pdf");
+const pdfPanel = Buffer.from(await (await fetch(f2.documentos.pdf.replace("http://localhost:8787", APR))).arrayBuffer());
+ok(pdfCorreo.equals(pdfPanel), "el PDF adjunto es idéntico al RIDE guardado");
+ok(adj("Factura-001-101-000000001.xml").toString().includes("<estado>AUTORIZADO</estado>"), "el XML autorizado va adjunto");
+await formPost(`/solicitud/${p2.id}/enviar`, { destinatario: ADMIN });
+vistaEnv = await esperarEnvio(2);
+ok((vistaEnv.match(/>ENVIADO</g) ?? []).length === 2 && JSON.parse(await tool("consultar_factura", { solicitud_id: p2.id })).numero === "001-101-000000001", "reenvío registrado sin volver a facturar (mismo número)");
+await formPost("/configuracion/correo", { ...cfg, clave: "clave-incorrecta-x" });
+await formPost(`/solicitud/${p2.id}/enviar`, { destinatario: ADMIN });
+vistaEnv = await esperarEnvio(3);
+ok(vistaEnv.includes(">ERROR<") && vistaEnv.includes("535"), "un error de autenticación queda registrado con el motivo");
+await formPost("/configuracion/correo", cfg);
+const envMcp = JSON.parse(await tool("consultar_factura", { solicitud_id: p2.id })).envios;
+ok(envMcp.length === 3 && envMcp.filter((x) => x.estado === "ENVIADO").length === 2, "la secretaría ve el estado de los envíos (solo lectura)");
+
 const evid = await (await fetch(`${APR}/solicitud/${p2.id}/sri`)).text();
 ok(evid.includes("AUTORIZADO") && evid.includes("SÍ, idéntico"), "evidencia: consulta directa al SRI confirma AUTORIZADO y el mismo XML firmado");
 ok(evid.includes("Recepción: RECIBIDA") && evid.includes("Autorización: AUTORIZADO"), "evidencia: respuestas SOAP originales guardadas");

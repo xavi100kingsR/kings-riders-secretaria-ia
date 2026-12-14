@@ -9,3 +9,4 @@ export * from "./ride";
 export * from "./code128";
 export * from "./pdf";
 export * from "./zip";
+export * from "./correo";

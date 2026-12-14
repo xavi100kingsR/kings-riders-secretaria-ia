@@ -41,7 +41,7 @@ for (const a of archivos) {
 }
 lotes.sort((x, y) => String(x.exportado_en).localeCompare(String(y.exportado_en)));
 
-const CLAVES = { clientes: ["identificacion"], clientes_versiones: ["id"], lotes: ["id"], solicitudes: ["id"], secuenciales: ["ambiente", "serie"], respuestas_sri: ["id"], documentos: ["clave_acceso", "tipo"], auditoria: ["id"] };
+const CLAVES = { clientes: ["identificacion"], clientes_versiones: ["id"], lotes: ["id"], solicitudes: ["id"], secuenciales: ["ambiente", "serie"], respuestas_sri: ["id"], envios: ["id"], documentos: ["clave_acceso", "tipo"], auditoria: ["id"] };
 const orden = Object.keys(CLAVES);
 const final = Object.fromEntries(orden.map((t) => [t, new Map()]));
 for (const l of lotes) {

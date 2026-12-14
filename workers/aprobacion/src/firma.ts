@@ -8,7 +8,7 @@ import { abrirP12, type Certificado } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { aBytes, ahoraIso } from "./util";
 
-async function claveMaestra(env: Env): Promise<CryptoKey> {
+export async function claveMaestra(env: Env): Promise<CryptoKey> {
   if (!env.FIRMA_KEK || env.FIRMA_KEK.length < 32) throw new Error("Falta el secreto FIRMA_KEK (mínimo 32 caracteres).");
   const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.FIRMA_KEK), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
@@ -17,7 +17,7 @@ async function claveMaestra(env: Env): Promise<CryptoKey> {
   );
 }
 
-async function cifrar(k: CryptoKey, datos: Uint8Array<ArrayBuffer>, contexto: string): Promise<Uint8Array<ArrayBuffer>> {
+export async function cifrar(k: CryptoKey, datos: Uint8Array<ArrayBuffer>, contexto: string): Promise<Uint8Array<ArrayBuffer>> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const c = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(contexto) }, k, datos));
   const out = new Uint8Array(12 + c.length);
@@ -26,7 +26,7 @@ async function cifrar(k: CryptoKey, datos: Uint8Array<ArrayBuffer>, contexto: st
   return out;
 }
 
-async function descifrar(k: CryptoKey, datos: ArrayBuffer | Uint8Array<ArrayBuffer>, contexto: string): Promise<Uint8Array<ArrayBuffer>> {
+export async function descifrar(k: CryptoKey, datos: ArrayBuffer | Uint8Array<ArrayBuffer>, contexto: string): Promise<Uint8Array<ArrayBuffer>> {
   const b = datos instanceof Uint8Array ? datos : new Uint8Array(datos);
   return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12), additionalData: new TextEncoder().encode(contexto) }, k, b.slice(12)));
 }
