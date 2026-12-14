@@ -232,10 +232,11 @@ export async function procesarPendientes(env: Env) {
   const r = await env.DB.prepare(
     // Solo estados en curso (índice por estado): no recorre las facturas ya autorizadas, para cuidar la cuota
     // diaria de lecturas de D1. Un RIDE que faltara se genera al abrirlo.
+    // Las facturas de un lote en proceso las avanza el propio lote, en orden (ver lotes.ts).
     `SELECT id FROM solicitudes WHERE estado IN ('APROBADA','FIRMADA','ENVIADA','RECIBIDA','INCIERTO')
-     AND (proximo_intento IS NULL OR proximo_intento < ?) ORDER BY creado_en LIMIT 10`,
+     AND (proximo_intento IS NULL OR proximo_intento < ?)
+     AND (lote_id IS NULL OR lote_id NOT IN (SELECT id FROM lotes WHERE estado = 'EN_PROCESO'))
+     ORDER BY creado_en LIMIT 10`,
   ).bind(ahoraIso()).all<{ id: string }>();
   for (const { id } of r.results) await procesar(env, id);
-  await env.DB.prepare("UPDATE solicitudes SET estado='CADUCADA', token_usado=1, actualizado_en=? WHERE estado='PENDIENTE' AND token_expira < ?")
-    .bind(ahoraIso(), ahoraIso()).run();
 }
