@@ -14,7 +14,7 @@
   "keep_vars": true,
   "vars": {
     "ENTORNO": "nube",
-    "PERMITIR_CARGA_FIRMA": "no"
+    "PERMITIR_CARGA_FIRMA": "si"
   },
   // Enlace a sí mismo: cada paso de la emisión corre en una invocación propia (límite gratuito de 10 ms de CPU).
   "services": [{ "binding": "MOTOR", "service": "kr-aprobacion", "entrypoint": "Motor" }],

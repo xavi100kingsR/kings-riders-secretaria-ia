@@ -21,7 +21,7 @@
 - Reintentar fallidas y reanudar un lote detenido solo es posible desde la página privada (Access + mismo origen).
 
 ## Firma electrónica
-- Se carga una sola vez desde `/firma` (deshabilitado: `PERMITIR_CARGA_FIRMA = "no"`).
+- Se carga una sola vez desde `/firma` (`PERMITIR_CARGA_FIRMA`: habilitado el 14/12/2026 a pedido de Xavier para la carga única; se vuelve a `"no"` tras cargarla).
 - Se extraen la clave privada y el certificado, se cifran con AES-256-GCM (clave derivada por HKDF de `FIRMA_KEK`)
   y **la contraseña del .p12 se descarta**. No hay ninguna ruta para leer o descargar la firma.
 - Desde 12/12/2026 el .p12 se abre **en el navegador de Xavier** (iPad/iPhone): el archivo y la contraseña nunca llegan
