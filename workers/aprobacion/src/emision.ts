@@ -10,6 +10,7 @@ import {
 import type { Env } from "./env";
 import { auditar, emisorDe, obtenerSolicitud, type Solicitud } from "./datos";
 import { obtenerCertificado } from "./firma";
+import { envioAutomatico } from "./correo";
 import { ahoraIso, iguales, sha256Hex } from "./util";
 
 export type Decision = "aprobar" | "corregir" | "cancelar";
@@ -148,6 +149,7 @@ export async function pasoEmision(env: Env, id: string): Promise<boolean> {
     // Último paso, aparte: el RIDE (PDF) se genera en su propia invocación.
     if (s.clave_acceso && !(await env.DB.prepare("SELECT 1 FROM documentos WHERE clave_acceso=? AND tipo='pdf'").bind(s.clave_acceso).first())) {
       await guardarRide(env, s);
+      await envioAutomatico(env, s.id); // queda en cola; lo envía el motor de correo en otra invocación
     }
     return false;
   }
