@@ -131,7 +131,15 @@ if (!cuenta) {
 }
 const A = `/accounts/${cuenta}`;
 log("## Despliegue de la Secretaría IA (plan gratuito, ambiente de PRUEBAS del SRI)");
-const sub = (await cf("GET", `${A}/workers/subdomain`).catch((e) => fallar(`No se pudo leer el subdominio workers.dev: ${e.message}`))).subdomain;
+// Cuenta nueva: si aún no tiene subdominio workers.dev, se crea uno propio.
+let sub = (await cf("GET", `${A}/workers/subdomain`).catch(() => null))?.subdomain;
+if (!sub) {
+  for (const candidato of ["kingsriders-secretaria", `kingsriders-secretaria-${randomBytes(2).toString("hex")}`]) {
+    sub = (await cf("PUT", `${A}/workers/subdomain`, { subdomain: candidato }).catch(() => null))?.subdomain;
+    if (sub) { log(`- Subdominio workers.dev creado: ${sub}.workers.dev`); break; }
+  }
+  if (!sub) fallar("No se pudo crear el subdominio workers.dev. Ábrelo una vez en Workers & Pages del panel y vuelve a ejecutar.");
+}
 const host = (w) => `${w}.${sub}.workers.dev`;
 const URL_APR = `https://${host(NOMBRES.aprobacion)}`;
 const URL_MCP = `https://${host(NOMBRES.mcp)}`;
@@ -155,6 +163,13 @@ else log(`- KV \`${NOMBRES.kv}\`: ya existía`);
 const org = await cf("GET", `${A}/access/organizations`).catch(() => null);
 if (!org?.auth_domain) fallar("Cloudflare Zero Trust no está activado en la cuenta (o el token no tiene permiso de lectura de Access). Actívalo con el plan Free y vuelve a ejecutar.");
 const equipo = org.auth_domain;
+// Inicio de sesión con código de un solo uso enviado al correo (sin contraseñas nuevas).
+const proveedores = await cf("GET", `${A}/access/identity_providers`).catch(() => []);
+if (!proveedores.some((p) => p.type === "onetimepin")) {
+  await cf("POST", `${A}/access/identity_providers`, { name: "Código por correo", type: "onetimepin", config: {} })
+    .then(() => log("- Access: inicio de sesión con código por correo activado"))
+    .catch((e) => fallar(`No se pudo activar el inicio de sesión por código de correo en Access: ${e.message}`));
+}
 const politicaCuerpo = { name: NOMBRES.politica, decision: "allow", include: [{ email: { email: ADMIN_EMAIL } }], session_duration: "24h" };
 const politicas = await cf("GET", `${A}/access/policies?per_page=100`);
 let politica = politicas.find((p) => p.name === NOMBRES.politica);
