@@ -322,5 +322,17 @@ try {
   ok(f3.lotes === 1 && n[0] === "51" && n[1] === "TERMINADO", `el lote y sus facturas están en el respaldo y se restauran (${n[0]} facturas autorizadas en total)`);
 } catch (e) { ok(false, "restauración del lote: " + e.message.slice(0, 160)); }
 
+// ---- Datos del emisor: solo desde el panel protegido (nunca GitHub ni chat) ----
+const pe = await (await fetch(`${APR}/configuracion/emisor`)).text();
+ok(pe.includes("FICTICIO") && pe.includes('name="ruc"'), "el panel muestra el emisor ficticio y el formulario del emisor");
+const formEmisor = (extra) => new URLSearchParams({ ruc: "0999999999001", razonSocial: "Emisor Ficticio de Pruebas", nombreComercial: "BMX KINGS RIDERS ECUADOR", dirMatriz: "Dirección ficticia", dirEstablecimiento: "Dirección ficticia", estab: "001", ptoEmi: "101", obligadoContabilidad: "NO", ...extra });
+const enviarEmisor = async (extra) => (await fetch(`${APR}/configuracion/emisor`, { method: "POST", headers: { Origin: APR, "Content-Type": "application/x-www-form-urlencoded" }, body: formEmisor(extra) })).text();
+ok((await enviarEmisor({})).includes("Marca la confirmación"), "exige confirmar los datos del emisor");
+ok((await enviarEmisor({ confirmo: "si", ptoEmi: "100" })).includes("Facturador SRI"), "rechaza el punto de emisión 100");
+ok((await enviarEmisor({ confirmo: "si", ruc: "0999999999002" })).includes("RUC"), "rechaza un RUC inválido");
+ok((await fetch(`${APR}/configuracion/emisor`, { method: "POST", headers: { Origin: "https://evil.example", "Content-Type": "application/x-www-form-urlencoded" }, body: formEmisor({ confirmo: "si" }) })).status === 403, "anti-CSRF en los datos del emisor");
+const rEmisor = await enviarEmisor({ confirmo: "si" });
+ok(rEmisor.includes("Datos del emisor guardados") || rEmisor.includes("pendientes o en proceso"), `guardar emisor: ${rEmisor.includes("guardados") ? "guardado" : "bloqueado mientras hay facturas pendientes"}`);
+
 console.log(fallos ? `\n${fallos} verificación(es) fallaron` : "\nTodas las verificaciones pasaron");
 process.exit(fallos ? 1 : 0);

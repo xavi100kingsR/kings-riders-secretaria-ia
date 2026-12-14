@@ -224,7 +224,7 @@ export async function analizarLote(env: Env, filas: FilaLote[]) {
  * cada parte en su propia invocación (≈0,15 ms de CPU por factura).
  */
 export async function construirVersiones(env: Env, partes: { n: number; cliente: Cliente; item: ItemLote }[]) {
-  const emisor = emisorDe(env);
+  const emisor = await emisorDe(env);
   const salida = [];
   for (const { n, cliente, item: it } of partes) {
     const c = await construirVersion(env, emisor, cliente, {
@@ -315,7 +315,7 @@ export async function prepararLote(env: Env, items: ItemLote[], origen: string, 
     expira,
     cantidad: facturas.length,
     total: `$${formato(total)}`,
-    comunes: comunesLote(env),
+    comunes: await comunesLote(env),
     facturas: facturas.map((f) => ({
       n: f.orden,
       solicitud: f.id,
@@ -334,8 +334,8 @@ export async function prepararLote(env: Env, items: ItemLote[], origen: string, 
 }
 
 /** Datos que son iguales para todas las facturas del lote. */
-export function comunesLote(env: Env): Record<string, string> {
-  const emisor = emisorDe(env);
+export async function comunesLote(env: Env): Promise<Record<string, string>> {
+  const emisor = await emisorDe(env);
   return {
     "Fecha de emisión": fechaEcuador(),
     "Nombre comercial": emisor.nombreComercial,
@@ -624,7 +624,7 @@ export async function listarLotes(env: Env, limite = 20) {
 export async function consultarLote(env: Env, loteId: string) {
   const lote = await obtenerLote(env, loteId);
   if (!lote) return null;
-  const emisor = emisorDe(env);
+  const emisor = await emisorDe(env);
   const facturas = await facturasDelLote(env, loteId);
   const base = (env.URL_PUBLICA ?? "").replace(/\/$/, "");
   const res = resumir(facturas);
@@ -692,8 +692,8 @@ export async function leerArchivo(env: Env, clave: string, tipo: "pdf" | "xml") 
 }
 
 /** Resumen del lote en CSV (se abre en Excel o Numbers). */
-export function resumenCsv(env: Env, facturas: FilaLoteDb[]): string {
-  const emisor = emisorDe(env);
+export async function resumenCsv(env: Env, facturas: FilaLoteDb[]): Promise<string> {
+  const emisor = await emisorDe(env);
   const celda = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const filas = [["N", "Cliente", "Identificación", "Valor", "Descripción", "Estado", "Número", "Clave de acceso", "Autorización", "Detalle"]];
   for (const f of facturas.filter((x) => x.estado !== "REEMPLAZADA")) {
