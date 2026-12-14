@@ -147,11 +147,11 @@ function wrangler(args, entrada) {
   });
 }
 
-async function esperar(url, prueba, intentos = Number(process.env.VERIFICAR_INTENTOS ?? 12)) {
+async function esperar(url, prueba, intentos = Number(process.env.VERIFICAR_INTENTOS ?? 12), opciones = {}) {
   let ultimo = "";
   for (let i = 0; i < intentos; i++) {
     try {
-      const r = await fetch(url, { redirect: "manual" });
+      const r = await fetch(url, { redirect: "manual", ...opciones });
       const t = await r.text();
       ultimo = `HTTP ${r.status} ${r.headers.get("location") ?? ""} ${t.slice(0, 160)}`;
       if (prueba(r, t)) return { ok: true, detalle: ultimo, location: r.headers.get("location") ?? "" };
@@ -306,9 +306,10 @@ for (const [nombre, url, prueba] of checks) {
   todo &&= r.ok;
   log(`- ${r.ok ? "✅" : "❌"} ${nombre}${r.ok ? "" : ` — ${r.detalle}`}`);
 }
-const sinToken = await fetch(`${URL_MCP}/mcp`, { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' }).then((r) => r.status).catch(() => 0);
-todo &&= sinToken === 401;
-log(`- ${sinToken === 401 ? "✅" : "❌"} El conector rechaza peticiones sin autorización (HTTP ${sinToken})`);
+// Un Worker recién creado puede responder 404 unos segundos en workers.dev: se reintenta como las demás.
+const sinToken = await esperar(`${URL_MCP}/mcp`, (r) => r.status === 401, undefined, { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' });
+todo &&= sinToken.ok;
+log(`- ${sinToken.ok ? "✅" : "❌"} El conector rechaza peticiones sin autorización${sinToken.ok ? " (HTTP 401)" : ` — ${sinToken.detalle}`}`);
 
 log(`\n## Para Claude\nURL del conector: ${URL_MCP}/mcp\nPanel de aprobación: ${URL_APR}`);
 guardarInforme(todo);
