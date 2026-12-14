@@ -348,7 +348,7 @@ export async function comunesLote(env: Env): Promise<Record<string, string>> {
     "Impuestos": "IVA 0% · ICE $0.00 · Propina: no",
     "Campo adicional": "Enseñanza y clases de ciclismo",
     "Guía de remisión": "(vacía)",
-    "Ambiente": "PRUEBAS (sin validez tributaria)",
+    "Ambiente": AMBIENTE === "2" ? "PRODUCCIÓN (facturas con validez tributaria)" : "PRUEBAS (sin validez tributaria)",
   };
 }
 

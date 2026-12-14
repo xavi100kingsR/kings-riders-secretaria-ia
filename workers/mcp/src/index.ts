@@ -10,8 +10,8 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { verificarAcceso } from "../../aprobacion/src/auth";
 import type { SecretariaAPI } from "../../aprobacion/src/index";
 import { HERRAMIENTAS, ejecutarHerramienta } from "./herramientas";
-import { SRI_PRUEBAS } from "../../../packages/core/src/sri";
-import { PRODUCCION_HABILITADA } from "../../../packages/core/src/factura";
+import { SRI_ACTIVO } from "../../../packages/core/src/sri";
+import { PRODUCCION_HABILITADA, NOMBRE_AMBIENTE } from "../../../packages/core/src/factura";
 
 export interface Env {
   SECRETARIA: Service<SecretariaAPI>;
@@ -37,7 +37,7 @@ Reglas obligatorias:
 6. Si Xavier pide una corrección, prepara una nueva previsualización con corrige_a; la anterior queda invalidada.
 7. Nunca afirmes que una factura fue autorizada sin consultar_factura con estado AUTORIZADA.
 8. Nunca pidas contraseñas ni la firma electrónica en el chat.
-9. Fase actual: ambiente de PRUEBAS del SRI. Producción deshabilitada.
+9. Ambiente: usa estado_sistema. En PRODUCCIÓN cada factura tiene validez tributaria: revisa los datos con Xavier con especial cuidado; él aprueba cada una.
 10. Facturación por lotes (texto, voz o Excel): primero analizar_lote con UNA fila por factura, sin inventar nada. Resuelve con Xavier los clientes nuevos (regístralos tras su confirmación), los nombres ambiguos, los datos faltantes y los posibles duplicados. Después usa preparar_lote y muestra el resumen completo con "PENDIENTE DE APROBACIÓN — FACTURAS NO EMITIDAS", la cantidad, el total y el enlace. Solo Xavier aprueba el lote. Informa el resultado final con consultar_lote (autorizadas, rechazadas y pendientes) y el enlace al ZIP.`;
 
 function rpcResultado(id: unknown, result: unknown) {
@@ -164,13 +164,13 @@ async function salud(): Promise<Response> {
     const sri: Record<string, string> = {};
     for (const s of ["RecepcionComprobantesOffline", "AutorizacionComprobantesOffline"]) {
       try {
-        const r = await fetch(`${SRI_PRUEBAS}/${s}?wsdl`, { signal: AbortSignal.timeout(15000) });
+        const r = await fetch(`${SRI_ACTIVO}/${s}?wsdl`, { signal: AbortSignal.timeout(15000) });
         sri[s] = r.ok && (await r.text()).includes("definitions") ? "OK" : `HTTP ${r.status}`;
       } catch (e) {
         sri[s] = `FALLA: ${(e as Error).message}`;
       }
     }
-    cacheSalud = { en: Date.now(), cuerpo: JSON.stringify({ servicio: "ok", ambiente: "PRUEBAS", produccion: PRODUCCION_HABILITADA, sri_pruebas: sri }) };
+    cacheSalud = { en: Date.now(), cuerpo: JSON.stringify({ servicio: "ok", ambiente: NOMBRE_AMBIENTE, produccion: PRODUCCION_HABILITADA, sri }) };
   }
   return new Response(cacheSalud.cuerpo, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }

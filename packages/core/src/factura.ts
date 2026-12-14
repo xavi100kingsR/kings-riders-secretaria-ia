@@ -7,9 +7,14 @@ import { generarClaveAcceso } from "./clave";
 import { el, elOpt, escaparAtributo, textoPlano } from "./xml";
 import { detectarTipo, normalizarIdentificacion, type TipoIdentificacion } from "./identificacion";
 
-/** Bloqueo técnico de producción. Cambiarlo requiere una modificación de código revisada y aprobada por Xavier. */
-export const PRODUCCION_HABILITADA = false as const;
-export const AMBIENTE = "1" as const; // 1 = PRUEBAS
+/**
+ * Ambiente del SRI. Cambiarlo requiere una modificación de código revisada y la autorización expresa de Xavier.
+ * Producción autorizada expresamente por Xavier León el 14/12/2026, solo en la serie 001-101, tras dos facturas de
+ * prueba AUTORIZADAS. Cada factura real sigue exigiendo su aprobación individual.
+ */
+export const PRODUCCION_HABILITADA: boolean = true;
+export const AMBIENTE: "1" | "2" = PRODUCCION_HABILITADA ? "2" : "1"; // 1 = PRUEBAS, 2 = PRODUCCIÓN
+export const NOMBRE_AMBIENTE: "PRUEBAS" | "PRODUCCIÓN" = AMBIENTE === "2" ? "PRODUCCIÓN" : "PRUEBAS";
 
 export const FORMAS_PAGO = {
   "01": "Sin utilización del sistema financiero (efectivo)",
@@ -161,6 +166,9 @@ export function verificarEmisor(emisor: Emisor): void {
   }
   if (!/^\d{13}$/.test(emisor.ruc)) throw new Error("RUC del emisor inválido.");
   if (!/^\d{3}$/.test(emisor.estab) || !/^\d{3}$/.test(emisor.ptoEmi)) throw new Error("Serie inválida.");
+  if (AMBIENTE === "2" && `${emisor.estab}-${emisor.ptoEmi}` !== "001-101") {
+    throw new Error("En producción solo está autorizada la serie 001-101.");
+  }
   if (emisor.contribuyenteRimpe && !leyendaRimpeValida(emisor.contribuyenteRimpe)) {
     throw new Error(`Leyenda RIMPE no válida: debe ser exactamente "${Object.values(LEYENDAS_RIMPE).join('" o "')}".`);
   }

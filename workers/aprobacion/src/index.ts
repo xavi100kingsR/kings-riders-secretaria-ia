@@ -5,7 +5,7 @@
  * - Expone a la secretaría (conector MCP) una API interna SIN funciones de aprobar, firmar o emitir.
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { AMBIENTE, consultarAutorizacion, resolverBaseUrl, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type Emisor, type FormaPago, REGIMENES, leyendaDeRegimen, type Regimen } from "../../../packages/core/src";
+import { AMBIENTE, consultarAutorizacion, resolverBaseUrl, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_ACTIVO, NOMBRE_AMBIENTE, numeroFactura, type DatosFactura, type Emisor, type FormaPago, REGIMENES, leyendaDeRegimen, type Regimen } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { verificarAcceso } from "./auth";
 import {
@@ -126,7 +126,7 @@ export class SecretariaAPI extends WorkerEntrypoint<Env> {
   async estadoSistema() {
     const emisor = await emisorDe(this.env);
     return {
-      ambiente: "PRUEBAS",
+      ambiente: NOMBRE_AMBIENTE,
       produccionHabilitada: PRODUCCION_HABILITADA,
       serie: `${emisor.estab}-${emisor.ptoEmi}`,
       nota: "El punto de emisión es una propuesta pendiente de validación tributaria. El 001-100 sigue siendo del Facturador SRI.",
@@ -160,7 +160,7 @@ async function panel(env: Env, nonce: string): Promise<Response> {
   return pagina("Panel", `
 <div class="banda info">PANEL PRIVADO</div>
 <div class="tarjeta"><h2>Sistema</h2>${filas({
-    "Ambiente SRI": "PRUEBAS",
+    "Ambiente SRI": NOMBRE_AMBIENTE,
     "Producción": "Deshabilitada",
     "Firma electrónica": firma.cargada ? `Cargada (${firma.titular})` : "No cargada",
   })}</div>
@@ -286,7 +286,7 @@ async function vistaEmisor(env: Env, nonce: string, mensaje?: string, borrador?:
 <div class="banda info">DATOS DEL EMISOR</div>
 ${mensaje ? `<div class="banda pendiente">${e(mensaje)}</div>` : ""}
 ${configurado && actual && !actual.regimen ? `<div class="banda mal">FALTA ELEGIR EL RÉGIMEN TRIBUTARIO: sin él no se pueden preparar facturas (la leyenda RIMPE es obligatoria si aplica).</div>` : ""}
-<div class="tarjeta">${filas({ "Estado": configurado ? "Configurado por Xavier" : "Emisor FICTICIO de pruebas (aún no configurado)", "Régimen": actual?.regimen ? REGIMENES[actual.regimen] : "—", "Leyenda en XML y RIDE": actual?.contribuyenteRimpe ?? "(ninguna)", "Ambiente": "PRUEBAS (producción bloqueada)" })}</div>
+<div class="tarjeta">${filas({ "Estado": configurado ? "Configurado por Xavier" : "Emisor FICTICIO de pruebas (aún no configurado)", "Régimen": actual?.regimen ? REGIMENES[actual.regimen] : "—", "Leyenda en XML y RIDE": actual?.contribuyenteRimpe ?? "(ninguna)", "Ambiente": AMBIENTE === "2" ? "PRODUCCIÓN (serie 001-101)" : "PRUEBAS (producción bloqueada)" })}</div>
 <form method="post" class="tarjeta">
 <p class="nota">Estos datos van en cada factura enviada al SRI. Se guardan en la base privada de la secretaría, no en GitHub ni en el chat. Claude no puede cambiarlos.</p>
 ${campo("ruc", "RUC (13 dígitos)", 'inputmode="numeric" maxlength="13" required')}
@@ -599,7 +599,7 @@ export default {
       for (const s of ["RecepcionComprobantesOffline", "AutorizacionComprobantesOffline"]) {
         const t0 = Date.now();
         try {
-          const r = await fetch(`${SRI_PRUEBAS}/${s}?wsdl`, { signal: AbortSignal.timeout(20000) });
+          const r = await fetch(`${SRI_ACTIVO}/${s}?wsdl`, { signal: AbortSignal.timeout(20000) });
           const txt = await r.text();
           res[s] = `${r.ok && txt.includes("definitions") ? "OK" : "FALLA"} · HTTP ${r.status} · ${Date.now() - t0} ms`;
         } catch (err) {
@@ -615,7 +615,7 @@ export default {
       } catch (err) {
         res["Consulta de autorización (SOAP)"] = `FALLA · ${(err as Error).message}`;
       }
-      return pagina("Diagnóstico SRI", `<div class="banda info">CONEXIÓN CON EL SRI (PRUEBAS)</div><div class="tarjeta">${filas(res)}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+      return pagina("Diagnóstico SRI", `<div class="banda info">CONEXIÓN CON EL SRI (${NOMBRE_AMBIENTE})</div><div class="tarjeta">${filas(res)}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
     }
     if (ruta === "/firma" && req.method === "GET") return vistaFirma(env, nonce);
     if (ruta === "/configuracion/emisor" && req.method === "GET") return vistaEmisor(env, nonce);
@@ -636,7 +636,7 @@ export default {
         if (v("confirmo") !== "si") throw new Error("Marca la confirmación de que los datos son correctos.");
         if (!e.regimen) throw new Error("Elige tu régimen tributario.");
         await guardarEmisor(env, e, actor);
-        return vistaEmisor(env, nonce, "Datos del emisor guardados. Se usarán en las próximas facturas (ambiente de PRUEBAS).");
+        return vistaEmisor(env, nonce, `Datos del emisor guardados. Se usarán en las próximas facturas (ambiente de ${NOMBRE_AMBIENTE}).`);
       } catch (err) {
         return vistaEmisor(env, nonce, (err as Error).message, e);
       }

@@ -131,7 +131,7 @@ export async function guardarRide(env: Env, s: Solicitud): Promise<Uint8Array> {
   const datos = JSON.parse(s.datos_json) as DatosFactura;
   const pdf = await generarRide({
     emisor, factura: datos, numero: numeroFactura(emisor, s.secuencial!), claveAcceso: s.clave_acceso!,
-    numeroAutorizacion: s.numero_autorizacion, fechaAutorizacion: s.fecha_autorizacion ?? "", ambiente: AMBIENTE === "1" ? "PRUEBAS" : "PRODUCCIÓN",
+    numeroAutorizacion: s.numero_autorizacion, fechaAutorizacion: s.fecha_autorizacion ?? "", ambiente: s.ambiente === "2" ? "PRODUCCIÓN" : "PRUEBAS",
   });
   await env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
     .bind(s.clave_acceso, "pdf", `${await rutaDocumento(env, s)}.pdf`, pdf, await sha256Hex(pdf), ahoraIso()).run();
@@ -142,7 +142,7 @@ const EN_CURSO = ["APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO"];
 
 /** Ejecuta un único paso de la emisión. Ver `procesar`. Devuelve true si queda otro paso inmediato. */
 export async function pasoEmision(env: Env, id: string): Promise<boolean> {
-  if (PRODUCCION_HABILITADA as boolean) throw new Error("Configuración inesperada: producción no debe estar habilitada en esta fase.");
+  if (PRODUCCION_HABILITADA !== (AMBIENTE === "2")) throw new Error("Configuración de ambiente incoherente.");
   let s = await obtenerSolicitud(env, id);
   if (!s) return false;
   if (s.estado === "AUTORIZADA") {

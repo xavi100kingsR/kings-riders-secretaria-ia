@@ -26,9 +26,12 @@ describe("SRI (simulado, sin red)", () => {
   const respuesta = (cuerpo: string) => (async () => new Response(cuerpo, { status: 200 })) as unknown as typeof fetch;
 
   it("bloquea la producción y URLs externas", () => {
-    expect(() => resolverBaseUrl({ baseUrl: "https://cel.sri.gob.ec/comprobantes-electronicos-ws" })).toThrow(/Producción/);
+    // Producción habilitada (autorización de Xavier, 14/12/2026): solo el servicio de producción; nunca pruebas ni otros hosts.
+    expect(() => resolverBaseUrl({ baseUrl: "https://celcer.sri.gob.ec/comprobantes-electronicos-ws" })).toThrow();
+    expect(() => resolverBaseUrl({ baseUrl: "https://otro.sri.gob.ec/comprobantes-electronicos-ws" })).toThrow();
+    expect(resolverBaseUrl({ baseUrl: "https://cel.sri.gob.ec/comprobantes-electronicos-ws" })).toBe("https://cel.sri.gob.ec/comprobantes-electronicos-ws");
     expect(() => resolverBaseUrl({ baseUrl: "https://ejemplo.com" })).toThrow();
-    expect(resolverBaseUrl()).toBe("https://celcer.sri.gob.ec/comprobantes-electronicos-ws");
+    expect(resolverBaseUrl()).toBe("https://cel.sri.gob.ec/comprobantes-electronicos-ws");
   });
   it("interpreta RECIBIDA", async () => {
     const r = await enviarComprobante(xml, { fetcher: respuesta("<soap:Envelope><RespuestaRecepcionComprobante><estado>RECIBIDA</estado><comprobantes/></RespuestaRecepcionComprobante></soap:Envelope>") });

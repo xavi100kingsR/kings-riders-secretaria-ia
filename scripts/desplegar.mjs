@@ -169,7 +169,7 @@ if (!cuenta) {
   cuenta = cuentas[0].id;
 }
 const A = `/accounts/${cuenta}`;
-log("## Despliegue de la Secretaría IA (plan gratuito, ambiente de PRUEBAS del SRI)");
+log("## Despliegue de la Secretaría IA (plan gratuito)");
 // Cuenta nueva: si aún no tiene subdominio workers.dev, se crea uno propio.
 let sub = (await cf("GET", `${A}/workers/subdomain`).catch(() => null))?.subdomain;
 if (!sub) {
@@ -295,7 +295,7 @@ try {
 // ---------- 6. Verificación automática desde internet ----------
 log("\n## Verificación automática");
 const checks = [
-  ["El SRI de pruebas responde desde la red de Cloudflare", `${URL_MCP}/salud`, (r, t) => r.ok && /"RecepcionComprobantesOffline":"OK"/.test(t) && /"AutorizacionComprobantesOffline":"OK"/.test(t) && /"produccion":false/.test(t)],
+  ["El SRI del ambiente activo responde desde la red de Cloudflare", `${URL_MCP}/salud`, (r, t) => r.ok && /"RecepcionComprobantesOffline":"OK"/.test(t) && /"AutorizacionComprobantesOffline":"OK"/.test(t) && /"ambiente":"(PRUEBAS|PRODUCCIÓN)"/.test(t)],
   ["La aprobación exige iniciar sesión (Access)", `${URL_APR}/`, (r) => [401, 403].includes(r.status) || (r.status === 302 && /cloudflareaccess\.com/.test(r.headers.get("location") ?? ""))],
   ["El conector publica su configuración OAuth", `${URL_MCP}/.well-known/oauth-authorization-server`, (r, t) => r.ok && t.includes("authorization_endpoint")],
   ["El inicio de sesión del conector exige Access", `${URL_MCP}/authorize?response_type=code&client_id=x`, (r) => [401, 403].includes(r.status) || (r.status === 302 && /cloudflareaccess\.com/.test(r.headers.get("location") ?? ""))],

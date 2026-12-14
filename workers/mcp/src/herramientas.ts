@@ -7,7 +7,7 @@ export const HERRAMIENTAS = [
   {
     name: "estado_sistema",
     title: "Estado del sistema",
-    description: "Muestra el ambiente (PRUEBAS), si la producción está deshabilitada, la serie de emisión, el estado de la firma y las formas de pago.",
+    description: "Muestra el ambiente (PRUEBAS o PRODUCCIÓN), si la producción está habilitada, la serie de emisión, el estado de la firma y las formas de pago.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },

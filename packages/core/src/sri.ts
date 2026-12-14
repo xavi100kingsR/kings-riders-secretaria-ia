@@ -1,10 +1,14 @@
 /**
  * Cliente de los servicios web offline del SRI (recepción y autorización).
- * Solo conoce el ambiente de PRUEBAS. La URL de producción no existe en el código.
+ * Usa SOLO el servicio del ambiente activo (AMBIENTE): nunca se mezclan pruebas y producción.
  */
 import { desescapar, etiqueta, etiquetas } from "./xml";
+import { AMBIENTE } from "./factura";
 
 export const SRI_PRUEBAS = "https://celcer.sri.gob.ec/comprobantes-electronicos-ws";
+export const SRI_PRODUCCION = "https://cel.sri.gob.ec/comprobantes-electronicos-ws";
+/** Servicio del ambiente activo. */
+export const SRI_ACTIVO = AMBIENTE === "2" ? SRI_PRODUCCION : SRI_PRUEBAS;
 
 export interface MensajeSri {
   identificador: string;
@@ -28,10 +32,11 @@ export class ErrorConexionSri extends Error {}
 
 export function resolverBaseUrl(opciones?: { baseUrl?: string; entorno?: string }): string {
   const url = opciones?.baseUrl;
-  if (!url) return SRI_PRUEBAS;
+  if (!url) return SRI_ACTIVO;
   const host = new URL(url).hostname;
-  if (host === "cel.sri.gob.ec" || host.endsWith(".sri.gob.ec") && host !== "celcer.sri.gob.ec") {
-    throw new Error("Producción deshabilitada: solo se permite el ambiente de pruebas del SRI.");
+  if (host.endsWith("sri.gob.ec")) {
+    if (url.replace(/\/$/, "") !== SRI_ACTIVO) throw new Error(`Solo se permite el servicio del ambiente activo del SRI (${SRI_ACTIVO}).`);
+    return SRI_ACTIVO;
   }
   if (opciones?.entorno !== "local" || !["localhost", "127.0.0.1"].includes(host)) {
     throw new Error("Solo se permite cambiar la URL del SRI hacia un simulador local.");
@@ -91,7 +96,7 @@ export interface OpcionesSri {
 
 export async function enviarComprobante(xmlFirmado: string, o: OpcionesSri = {}): Promise<ResultadoRecepcion> {
   const base = resolverBaseUrl(o);
-  if (!xmlFirmado.includes("<ambiente>1</ambiente>")) throw new Error("Producción deshabilitada: el comprobante no es de pruebas.");
+  if (!xmlFirmado.includes(`<ambiente>${AMBIENTE}</ambiente>`)) throw new Error("El comprobante no corresponde al ambiente activo del SRI.");
   const cuerpo =
     `<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ec="http://ec.gob.sri.ws.recepcion">` +
     `<soapenv:Header/><soapenv:Body><ec:validarComprobante><xml>${base64Utf8(xmlFirmado)}</xml></ec:validarComprobante></soapenv:Body></soapenv:Envelope>`;
