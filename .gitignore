@@ -12,3 +12,4 @@ respaldos/
 tests/.cert/
 *.whl
 workers/aprobacion/src/generado/
+workers/*/wrangler.desplegar.json
