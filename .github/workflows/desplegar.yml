@@ -71,7 +71,12 @@ jobs:
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           RESPALDO_CLAVE: ${{ secrets.RESPALDO_CLAVE }}
           EMISOR_JSON: ${{ secrets.EMISOR_JSON }}
-        run: node scripts/desplegar.mjs
+        run: |
+          mkdir -p salida
+          node scripts/desplegar.mjs 2> salida/errores.txt || {
+            [ -f salida/despliegue.md ] || { echo "❌ Error inesperado del despliegue:"; echo '```'; tail -n 15 salida/errores.txt | sed -E 's/(Bearer|token)[^ ]*/\1 ***/Ig'; echo '```'; } > salida/despliegue.md
+            exit 1
+          }
 
       - name: Publicar el resultado en el issue "Estado del despliegue"
         if: always()
