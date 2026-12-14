@@ -5,7 +5,7 @@
  * - Expone a la secretaría (conector MCP) una API interna SIN funciones de aprobar, firmar o emitir.
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { consultarAutorizacion, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type FormaPago } from "../../../packages/core/src";
+import { consultarAutorizacion, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type FormaPago } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { verificarAcceso } from "./auth";
 import {
@@ -16,7 +16,12 @@ import { decidir, guardarRide, pasoEmision, procesar, procesarPendientes, type D
 import { cargarFirma, estadoFirma } from "./firma";
 import firmaCliente from "./generado/firma-cliente";
 import { crearRespaldo, exportarTodo } from "./respaldo";
-import { NOMBRE_ESTADO, filas, pagina, vistaAprobacion } from "./ui";
+import {
+  analizarLote, avanzarLote, construirVersiones, duplicadosExistentes, avanzarLotesPendientes, caducarLotes, comunesLote, consultarLote, decidirLote, descripcionLote, facturasDelLote,
+  leerArchivo, listarLotes, nombreEnZip, obtenerLote, prepararLote, procesarResumen, reanudarLote, reintentarFallidas, resumenCsv, resumir,
+  type DecisionFactura, type FilaLote, type ItemLote,
+} from "./lotes";
+import { NOMBRE_ESTADO, filas, pagina, vistaAprobacion, vistaAprobacionLote, vistaEstadoLote } from "./ui";
 import { aBytes, aleatorioBase64Url, escaparHtml as e, horaLegible } from "./util";
 
 /** Clave de acceso FICTICIA (RUC inexistente 0999999999001, ambiente 1 = pruebas) solo para el diagnóstico. */
@@ -27,6 +32,15 @@ const CLAVE_DIAGNOSTICO = "1112202601099999999900110011010007770021234567814";
 export class Motor extends WorkerEntrypoint<Env> {
   async paso(id: string): Promise<boolean> {
     return pasoEmision(this.env, id);
+  }
+  async procesar(id: string) {
+    return procesarResumen(this.env, id);
+  }
+  async versiones(partes: Parameters<typeof construirVersiones>[1]) {
+    return construirVersiones(this.env, partes);
+  }
+  async archivo(clave: string, tipo: "pdf" | "xml") {
+    return leerArchivo(this.env, clave, tipo);
   }
   async respaldo(margenSegundos: number) {
     const r = await crearRespaldo(this.env, margenSegundos);
@@ -65,6 +79,7 @@ export class SecretariaAPI extends WorkerEntrypoint<Env> {
       estado: s.estado,
       descripcionEstado: NOMBRE_ESTADO[s.estado]?.t ?? s.estado,
       corrigeA: s.corrige_a,
+      lote: s.lote_id,
       motivoCorreccion: s.estado === "CORRECCION_SOLICITADA" ? s.motivo : null,
       numero: s.secuencial ? numeroFactura(emisor, s.secuencial) : null,
       claveAcceso: s.clave_acceso,
@@ -77,6 +92,20 @@ export class SecretariaAPI extends WorkerEntrypoint<Env> {
         ? { pdf: `${base}/documento/${s.clave_acceso}/pdf`, xml: `${base}/documento/${s.clave_acceso}/xml` }
         : null,
     };
+  }
+  /** Revisa un lote sin crear nada: clientes nuevos, ambiguos, datos incompletos y posibles duplicados. */
+  async analizarLote(filas: FilaLote[]) {
+    return analizarLote(this.env, filas);
+  }
+  /** Crea las previsualizaciones del lote y UN enlace de aprobación que solo Xavier puede usar. No emite. */
+  async prepararLote(items: ItemLote[], origen: string, nota?: string) {
+    return prepararLote(this.env, items, origen, nota, "secretaria");
+  }
+  async consultarLote(id: string) {
+    return consultarLote(this.env, id);
+  }
+  async listarLotes(limite?: number) {
+    return listarLotes(this.env, limite ?? 20);
   }
   async listarSolicitudes(estado?: string, limite?: number) {
     return listarSolicitudes(this.env, estado, Math.min(limite ?? 20, 100));
@@ -124,6 +153,7 @@ async function panel(env: Env, nonce: string): Promise<Response> {
   })}</div>
 <div class="tarjeta"><h2>Solicitudes recientes</h2>${lista}</div>
 <form method="post" action="/respaldos"><button class="btn btn-sec">Crear respaldo cifrado ahora</button></form>
+<a class="btn btn-sec" href="/lotes">Lotes de facturas</a>
 <a class="btn btn-sec" href="/clientes">Clientes e historial</a>
 <a class="btn btn-sec" href="/respaldos">Ver respaldos</a>
 <a class="btn btn-sec" href="/diagnostico/sri">Diagnóstico de conexión con el SRI</a>
@@ -144,6 +174,10 @@ async function vistaSolicitud(env: Env, id: string, nonce: string): Promise<Resp
   if (s.fecha_autorizacion) resultado["Fecha de autorización"] = s.fecha_autorizacion;
   if (s.motivo) resultado["Motivo indicado"] = s.motivo;
   if (s.ultimo_error && s.estado !== "AUTORIZADA") resultado["Detalle"] = s.ultimo_error.slice(0, 500);
+  const fallida = ["DEVUELTA", "NO_AUTORIZADA", "INCIERTO"].includes(s.estado) && !!s.xml_firmado;
+  const reintento = fallida
+    ? `<form method="post" action="/solicitud/${e(s.id)}/reintentar"><button class="btn btn-corregir">Reintentar (consultando primero al SRI)</button></form>`
+    : "";
   const docs = s.estado === "AUTORIZADA"
     ? `<a class="btn btn-aprobar" href="/documento/${e(s.clave_acceso!)}/pdf">Descargar RIDE (PDF)</a><a class="btn btn-sec" href="/documento/${e(s.clave_acceso!)}/xml">Descargar XML autorizado</a>`
     : "";
@@ -151,6 +185,8 @@ async function vistaSolicitud(env: Env, id: string, nonce: string): Promise<Resp
 <div class="banda ${est.c}">${e(est.t)}</div>
 ${Object.keys(resultado).length ? `<div class="tarjeta"><h2>Resultado</h2>${filas(resultado)}</div>` : ""}
 ${docs}
+${reintento}
+${s.lote_id ? `<a class="btn btn-sec" href="/lotes/${e(s.lote_id)}">Ver el lote ${e(s.lote_id)}</a>` : ""}
 <div class="tarjeta"><h2>Datos</h2>${filas(previsualizacion(emisor, datos))}</div>
 <p class="nota">Solicitud ${e(s.id)}${enCurso ? " · Esta página se actualiza sola" : ""}</p>
 <a class="btn btn-sec" href="/">Ir al panel</a>`, nonce, { refrescar: enCurso ? 5 : undefined });
@@ -197,6 +233,113 @@ ${habilitada ? `<form id="form-firma" class="tarjeta">
 <a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
 }
 
+// ---------------- Lotes de facturas ----------------
+
+async function rutasLote(req: Request, env: Env, ctx: ExecutionContext, ruta: string, actor: string, nonce: string): Promise<Response | null> {
+  const url = new URL(req.url);
+  if (ruta === "/lotes" && req.method === "GET") {
+    const l = (await listarLotes(env, 50)) as { id: string; estado: string; cantidad: number; total_centavos: number; creado_en: string; pausa_motivo: string | null }[];
+    const lista = l.map((x) => `<div class="fila lista"><a class="k" href="/lotes/${e(x.id)}">${e(x.id)}<br><span class="chip">${e(x.pausa_motivo ? "DETENIDO" : x.estado)}</span></a><span class="v">${x.cantidad} facturas · $${formato(x.total_centavos)}<br><small>${e(horaLegible(x.creado_en))}</small></span></div>`).join("");
+    return pagina("Lotes", `<div class="banda info">LOTES DE FACTURAS</div><div class="tarjeta">${lista || "<p class='nota'>Aún no hay lotes.</p>"}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+  }
+  let m = /^\/lotes\/(LOTE-[A-Za-z0-9-]+)$/.exec(ruta);
+  if (m && req.method === "GET") {
+    const lote = await obtenerLote(env, m[1]);
+    if (!lote) return new Response("No existe.", { status: 404 });
+    const facturas = await facturasDelLote(env, lote.id);
+    if (lote.estado === "PENDIENTE") {
+      // Abrir el enlace nunca emite: solo muestra la previsualización consolidada.
+      const items = facturas.filter((f) => f.estado === "PENDIENTE").map((f) => {
+        const d = JSON.parse(f.datos_json) as DatosFactura;
+        return { f, d };
+      });
+      // Una sola consulta para todos los posibles duplicados con facturas existentes (fuera de este lote).
+      const existentes = await duplicadosExistentes(env, items.map(({ f }) => f.identificacion));
+      const dup = items.map(({ f }) => (existentes.get(`${f.identificacion}|${f.total_centavos}|${f.campo_valor.trim().toLowerCase()}`) ?? []).filter((x) => !facturas.some((y) => y.id === x.id)));
+      return vistaAprobacionLote({
+        id: lote.id, version: lote.version_hash, expira: lote.token_expira!, total: `$${formato(lote.total_centavos)}`, comunes: comunesLote(env), nonce,
+        items: items.map(({ f, d }, k) => {
+          const otros = dup[k];
+          const enLote = facturas.find((y) => y.id !== f.id && (y.lote_orden ?? 0) < (f.lote_orden ?? 0) && y.identificacion === f.identificacion && y.total_centavos === f.total_centavos && y.campo_valor.trim().toLowerCase() === f.campo_valor.trim().toLowerCase());
+          return {
+            id: f.id, n: f.lote_orden ?? 0, cliente: d.comprador.razonSocial, identificacion: f.identificacion, correo: d.comprador.correo,
+            valor: `$${formato(f.total_centavos)}`, centavos: f.total_centavos, formaPago: `${d.formaPago} — ${FORMAS_PAGO[d.formaPago]}`,
+            descripcion: d.campoAdicionalValor, descuento: d.descuento !== "0.00" ? `$${d.descuento}` : null,
+            alerta: enLote ? `repite la factura ${enLote.lote_orden} de este lote` : otros.length ? `ya existe ${otros.map((x) => `${x.id} (${x.estado})`).join(", ")}` : null,
+          };
+        }),
+      });
+    }
+    // Abrir el resumen continúa (solo) las facturas YA aprobadas, en segundo plano.
+    if (lote.estado === "EN_PROCESO") ctx.waitUntil(avanzarLote(env, lote.id, { maxFacturas: 4, maxMs: 14_000 }));
+    const emisor = emisorDe(env);
+    const res = resumir(facturas);
+    const pausaAuto = lote.pausa_hasta && lote.pausa_hasta > new Date().toISOString();
+    const est = lote.estado === "TERMINADO" ? (res.rechazadas || res.pendientes ? "pendiente" : "ok") : lote.estado === "EN_PROCESO" ? "info" : "mal";
+    return vistaEstadoLote({
+      id: lote.id, titulo: descripcionLote(lote, res), clase: est, resumen: res, nonce,
+      pausa: lote.pausa_motivo ?? (pausaAuto ? "Pausa automática: se reintentará solo, consultando primero al SRI." : null),
+      detenido: !!lote.pausa_motivo && lote.estado === "EN_PROCESO",
+      enCurso: lote.estado === "EN_PROCESO" && !lote.pausa_motivo,
+      hayFallidas: facturas.some((f) => ["DEVUELTA", "NO_AUTORIZADA", "INCIERTO"].includes(f.estado)),
+      items: facturas.filter((f) => f.estado !== "REEMPLAZADA").map((f) => ({
+        id: f.id, n: f.lote_orden ?? 0, cliente: (JSON.parse(f.datos_json) as DatosFactura).comprador.razonSocial, valor: `$${formato(f.total_centavos)}`,
+        estado: f.estado, numero: f.secuencial ? numeroFactura(emisor, f.secuencial) : null,
+        detalle: ["DEVUELTA", "NO_AUTORIZADA"].includes(f.estado) ? (f.ultimo_error ?? "").slice(0, 160) : ["CORRECCION_SOLICITADA", "EXCLUIDA"].includes(f.estado) ? f.motivo : null,
+      })),
+    });
+  }
+  if (m && req.method === "POST") {
+    const f = await req.formData();
+    const accion = String(f.get("accion") ?? "");
+    if (accion !== "aprobar" && accion !== "cancelar") return new Response("Acción inválida.", { status: 400 });
+    const decisiones: Record<string, { decision: DecisionFactura; motivo?: string }> = {};
+    for (const [k, v] of f.entries()) {
+      const d = /^d_(FAC-[A-Za-z0-9-]+)$/.exec(k);
+      if (d) decisiones[d[1]] = { decision: String(v) as DecisionFactura, motivo: String(f.get(`m_${d[1]}`) ?? "") || undefined };
+    }
+    const r = await decidirLote(env, m[1], String(f.get("token") ?? ""), String(f.get("version") ?? ""), accion, decisiones, actor);
+    if (!r.ok) return pagina("No se pudo registrar", `<div class="banda mal">${e(r.error)}</div><a class="btn btn-sec" href="/lotes/${e(m[1])}">Ver lote</a>`, nonce);
+    if (r.estado === "EN_PROCESO") ctx.waitUntil(avanzarLote(env, m[1], { maxFacturas: 5, maxMs: 14_000 }));
+    return Response.redirect(`${url.origin}/lotes/${m[1]}`, 303);
+  }
+  m = /^\/lotes\/(LOTE-[A-Za-z0-9-]+)\/reintentar$/.exec(ruta);
+  if (m && req.method === "POST") {
+    const r = await reintentarFallidas(env, { loteId: m[1] }, actor);
+    if (r.facturas) ctx.waitUntil(avanzarLote(env, m[1]));
+    return Response.redirect(`${url.origin}/lotes/${m[1]}`, 303);
+  }
+  m = /^\/lotes\/(LOTE-[A-Za-z0-9-]+)\/reanudar$/.exec(ruta);
+  if (m && req.method === "POST") {
+    if (await reanudarLote(env, m[1], actor)) ctx.waitUntil(avanzarLote(env, m[1]));
+    return Response.redirect(`${url.origin}/lotes/${m[1]}`, 303);
+  }
+  m = /^\/lotes\/(LOTE-[A-Za-z0-9-]+)\/zip$/.exec(ruta);
+  if (m && req.method === "GET") {
+    const lote = await obtenerLote(env, m[1]);
+    if (!lote) return new Response("No existe.", { status: 404 });
+    const facturas = await facturasDelLote(env, lote.id);
+    const entradas: EntradaZip[] = [];
+    // Cada archivo se lee (y su CRC se calcula) en su propia invocación: el ZIP de 50 o 100 facturas cabe en el plan gratuito.
+    for (const f of facturas.filter((x) => x.estado === "AUTORIZADA" && x.clave_acceso)) {
+      for (const tipo of ["pdf", "xml"] as const) {
+        const a = env.MOTOR ? await env.MOTOR.archivo(f.clave_acceso!, tipo) : await leerArchivo(env, f.clave_acceso!, tipo);
+        if (a) entradas.push({ nombre: nombreEnZip(a.ruta, f.lote_orden), datos: a.datos, crc: a.crc });
+      }
+    }
+    if (!entradas.length) return new Response("Este lote aún no tiene facturas autorizadas.", { status: 404 });
+    entradas.push({ nombre: "resumen.csv", datos: new TextEncoder().encode(resumenCsv(env, facturas)) });
+    await auditar(env, actor, "lote_descargado", null, { lote: lote.id, archivos: entradas.length });
+    return new Response(crearZip(entradas), {
+      headers: {
+        "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${lote.id}.zip"`,
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+  return null;
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
@@ -214,6 +357,7 @@ export default {
     if (m && req.method === "GET") {
       const s = await obtenerSolicitud(env, m[1]);
       if (!s) return new Response("No existe.", { status: 404 });
+      if (s.lote_id && s.estado === "PENDIENTE" && !s.token_hash) return Response.redirect(`${url.origin}/lotes/${s.lote_id}`, 303);
       if (s.estado !== "PENDIENTE") return Response.redirect(`${url.origin}/solicitud/${s.id}`, 303);
       const datos = JSON.parse(s.datos_json) as DatosFactura;
       const duplicados = await posiblesDuplicados(env, s.identificacion, s.total_centavos, s.campo_valor, s.id);
@@ -256,6 +400,18 @@ export default {
 
     m = /^\/solicitud\/([A-Za-z0-9-]+)$/.exec(ruta);
     if (m && req.method === "GET") return vistaSolicitud(env, m[1], nonce);
+    m = /^\/solicitud\/([A-Za-z0-9-]+)\/reintentar$/.exec(ruta);
+    if (m && req.method === "POST") {
+      const r = await reintentarFallidas(env, { solicitudId: m[1] }, actor);
+      if (r.facturas) {
+        if (r.loteId) ctx.waitUntil(avanzarLote(env, r.loteId));
+        else ctx.waitUntil(procesar(env, m[1]));
+      }
+      return Response.redirect(`${url.origin}/solicitud/${m[1]}`, 303);
+    }
+
+    const respLote = await rutasLote(req, env, ctx, ruta, actor, nonce);
+    if (respLote) return respLote;
 
     m = /^\/documento\/(\d{49})\/(pdf|xml)$/.exec(ruta);
     if (m && req.method === "GET") {
@@ -338,6 +494,7 @@ export default {
     // Cada trabajo pesado corre en su propia invocación a través de MOTOR.
     void evento;
     ctx.waitUntil(procesarPendientes(env));
+    ctx.waitUntil(caducarLotes(env).then(() => avanzarLotesPendientes(env)));
     ctx.waitUntil(env.MOTOR ? env.MOTOR.respaldo(60).then(() => undefined) : crearRespaldo(env, 60).then(() => undefined));
   },
 } satisfies ExportedHandler<Env>;

@@ -37,7 +37,8 @@ Reglas obligatorias:
 6. Si Xavier pide una corrección, prepara una nueva previsualización con corrige_a; la anterior queda invalidada.
 7. Nunca afirmes que una factura fue autorizada sin consultar_factura con estado AUTORIZADA.
 8. Nunca pidas contraseñas ni la firma electrónica en el chat.
-9. Fase actual: ambiente de PRUEBAS del SRI. Producción deshabilitada.`;
+9. Fase actual: ambiente de PRUEBAS del SRI. Producción deshabilitada.
+10. Facturación por lotes (texto, voz o Excel): primero analizar_lote con UNA fila por factura, sin inventar nada. Resuelve con Xavier los clientes nuevos (regístralos tras su confirmación), los nombres ambiguos, los datos faltantes y los posibles duplicados. Después usa preparar_lote y muestra el resumen completo con "PENDIENTE DE APROBACIÓN — FACTURAS NO EMITIDAS", la cantidad, el total y el enlace. Solo Xavier aprueba el lote. Informa el resultado final con consultar_lote (autorizadas, rechazadas y pendientes) y el enlace al ZIP.`;
 
 function rpcResultado(id: unknown, result: unknown) {
   return Response.json({ jsonrpc: "2.0", id, result });

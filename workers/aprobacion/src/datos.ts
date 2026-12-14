@@ -129,6 +129,8 @@ export interface Solicitud {
   ultimo_error: string | null;
   numero_autorizacion: string | null;
   fecha_autorizacion: string | null;
+  lote_id: string | null;
+  lote_orden: number | null;
 }
 
 export interface PedidoFactura {
@@ -153,36 +155,54 @@ export async function posiblesDuplicados(env: Env, identificacion: string, total
   return r.results;
 }
 
+/** Arma la versión exacta de la factura (la que Xavier revisa) y su hash. No escribe nada. */
+export async function construirVersion(env: Env, emisor: Emisor, cliente: Cliente, p: Omit<PedidoFactura, "identificacion" | "corrigeA">) {
+  if (!(p.formaPago in FORMAS_PAGO)) return { ok: false as const, errores: ["Forma de pago inválida."] };
+  let precio: string, descuento: string;
+  try {
+    precio = formato(aCentavos(p.precioUnitario));
+    descuento = formato(aCentavos(p.descuento ?? "0"));
+  } catch {
+    return { ok: false as const, errores: ["Valor o descuento con formato inválido."] };
+  }
+  const datos: DatosFactura = {
+    fechaEmision: fechaEcuador(),
+    comprador: { identificacion: cliente.identificacion, tipo: cliente.tipo, razonSocial: cliente.nombre, direccion: cliente.direccion, correo: cliente.correo, telefono: cliente.telefono ?? undefined },
+    precioUnitario: precio,
+    descuento,
+    formaPago: p.formaPago,
+    campoAdicionalNombre: CAMPO_ADICIONAL_ENSENANZA,
+    campoAdicionalValor: (p.descripcionAdicional ?? "").trim(),
+  };
+  const errores = validarDatos(datos);
+  if (errores.length) return { ok: false as const, errores };
+  void env;
+  const totales = calcularTotales(datos);
+  const datosJson = jsonCanonico({ ...datos, serie: `${emisor.estab}-${emisor.ptoEmi}` });
+  return { ok: true as const, datos, datosJson, versionHash: await sha256Hex(datosJson), totales };
+}
+
 /** Crea la versión inmutable y un enlace de aprobación de un solo uso. No emite nada. */
 export async function prepararSolicitud(env: Env, p: PedidoFactura, actor: string) {
   const emisor = emisorDe(env);
   const cliente = await obtenerCliente(env, p.identificacion);
   if (!cliente) return { ok: false as const, errores: ["El cliente no está registrado. Regístralo primero con sus datos confirmados."] };
-  if (!(p.formaPago in FORMAS_PAGO)) return { ok: false as const, errores: ["Forma de pago inválida."] };
 
-  const datos: DatosFactura = {
-    fechaEmision: fechaEcuador(),
-    comprador: { identificacion: cliente.identificacion, tipo: cliente.tipo, razonSocial: cliente.nombre, direccion: cliente.direccion, correo: cliente.correo, telefono: cliente.telefono ?? undefined },
-    precioUnitario: formato(aCentavos(p.precioUnitario)),
-    descuento: formato(aCentavos(p.descuento ?? "0")),
-    formaPago: p.formaPago,
-    campoAdicionalNombre: CAMPO_ADICIONAL_ENSENANZA,
-    campoAdicionalValor: p.descripcionAdicional.trim(),
-  };
-  const errores = validarDatos(datos);
-  if (errores.length) return { ok: false as const, errores };
-
+  const c = await construirVersion(env, emisor, cliente, p);
+  if (!c.ok) return c;
+  const { datos, datosJson, versionHash, totales } = c;
+  let previa: Solicitud | null = null;
   if (p.corrigeA) {
-    const previa = await obtenerSolicitud(env, p.corrigeA);
+    previa = await obtenerSolicitud(env, p.corrigeA);
     if (!previa) return { ok: false as const, errores: ["La solicitud a corregir no existe."] };
     if (!["PENDIENTE", "CORRECCION_SOLICITADA"].includes(previa.estado)) {
       return { ok: false as const, errores: [`La solicitud ${previa.id} está en estado ${previa.estado} y no puede corregirse.`] };
     }
+    if (previa.estado === "PENDIENTE" && previa.lote_id) {
+      return { ok: false as const, errores: [`La solicitud ${previa.id} es parte del lote ${previa.lote_id}, que Xavier aún no revisa. Para corregirla, Xavier la marca como "Corregir" en el lote.`] };
+    }
   }
 
-  const totales = calcularTotales(datos);
-  const datosJson = jsonCanonico({ ...datos, serie: `${emisor.estab}-${emisor.ptoEmi}` });
-  const versionHash = await sha256Hex(datosJson);
   const id = nuevoId();
   const token = aleatorioBase64Url(32);
   const expira = new Date(Math.min(Date.now() + 12 * 3600_000, finDelDiaEcuador(datos.fechaEmision).getTime()));
@@ -191,9 +211,11 @@ export async function prepararSolicitud(env: Env, p: PedidoFactura, actor: strin
 
   const stmts = [
     env.DB.prepare(
-      `INSERT INTO solicitudes (id, corrige_a, identificacion, datos_json, version_hash, total_centavos, campo_valor, estado, token_hash, token_expira, creado_en, actualizado_en)
-       VALUES (?,?,?,?,?,?,?, 'PENDIENTE', ?,?,?,?)`,
-    ).bind(id, p.corrigeA ?? null, cliente.identificacion, datosJson, versionHash, totales.total, datos.campoAdicionalValor, await sha256Hex(token), expira.toISOString(), ahora, ahora),
+      `INSERT INTO solicitudes (id, corrige_a, identificacion, datos_json, version_hash, total_centavos, campo_valor, estado, token_hash, token_expira, creado_en, actualizado_en, lote_id, lote_orden)
+       VALUES (?,?,?,?,?,?,?, 'PENDIENTE', ?,?,?,?,?,?)`,
+    ).bind(id, p.corrigeA ?? null, cliente.identificacion, datosJson, versionHash, totales.total, datos.campoAdicionalValor, await sha256Hex(token), expira.toISOString(), ahora, ahora,
+      // Una corrección de una factura de un lote sigue perteneciendo a ese lote (mismo lugar en el resumen).
+      previa?.lote_id ?? null, previa?.lote_orden ?? null),
   ];
   // Una corrección invalida la aprobación anterior.
   if (p.corrigeA) {

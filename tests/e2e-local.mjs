@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { writeFileSync, mkdtempSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdtempSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -184,7 +184,7 @@ const salida2 = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "lotes2
 const res2 = JSON.parse(salida2.slice(0, salida2.lastIndexOf("}") + 1));
 ok(res2.lotes === ids2.length && res2.filas.solicitudes === 5 && res2.filas.auditoria > filas.auditoria, `restauración de todos los lotes (${res2.lotes} lotes, ${JSON.stringify(res2.filas)})`);
 try {
-  const migraciones = ["0001_inicial.sql", "0002_respaldo_incremental.sql"].map((f) => execFileSync("cat", [`workers/aprobacion/migrations/${f}`])).join("\n");
+  const migraciones = ["0001_inicial.sql", "0002_respaldo_incremental.sql", "0003_lotes.sql"].map((f) => execFileSync("cat", [`workers/aprobacion/migrations/${f}`])).join("\n");
   execFileSync("sqlite3", [join(dir, "r.db")], { input: migraciones + "\n" + execFileSync("cat", [join(dir, "r.sql")]) });
   const n = execFileSync("sqlite3", [join(dir, "r.db"), "SELECT count(*) FROM historial_facturas"], { encoding: "utf8" }).trim();
   ok(n === "3", "el respaldo se reconstruye en una base SQLite independiente (migración fuera de Cloudflare)");
@@ -193,6 +193,134 @@ try {
 // El PDF no está en el respaldo: se regenera si falta (p. ej. tras restaurar).
 const pdfR = await fetch(fm.documentos.pdf.replace(/^https?:\/\/[^/]+/, APR));
 ok(pdfR.status === 200 && new TextDecoder().decode(new Uint8Array(await pdfR.arrayBuffer()).slice(0, 5)) === "%PDF-", "el RIDE se entrega (y se regenera si faltara)");
+
+
+// ---- 7. Facturación por lotes (50 facturas, datos ficticios) ----
+console.log("  … lote de 50 facturas (≈3 minutos)");
+const ced = (n) => { const b = `18${String(n).padStart(7, "0")}`; let s = 0; for (let i = 0; i < 9; i++) { let d = +b[i] * (i % 2 ? 1 : 2); if (d > 9) d -= 9; s += d; } return b + ((10 - (s % 10)) % 10); };
+for (let n = 1; n <= 10; n++) {
+  await tool("registrar_cliente", { identificacion: ced(n), nombre: `Representante Ficticio ${String.fromCharCode(64 + n)}`, direccion: `Calle Ficticia ${n}`, correo: `rep${n}@example.com`, deportista: `Deportista Lote ${n}`, confirmado_por_xavier: true });
+}
+const an = JSON.parse(await tool("analizar_lote", { filas: [
+  { cliente: "maria perez", valor: "$660", forma_pago: "01", descripcion: "Diciembre 2026 – noviembre 2027" },
+  { cliente: ced(1), valor: "45", forma_pago: "20", descripcion: "Enero 2027" },
+  { cliente: "Representante Ficticio", valor: "45", forma_pago: "20", descripcion: "Enero 2027" },
+  { cliente: ced(99), valor: "45", forma_pago: "20", descripcion: "Enero 2027" },
+  { cliente: ced(2), descripcion: "Enero 2027" },
+  { cliente: cedula2, valor: "660", forma_pago: "01", descripcion: "Diciembre 2026 – noviembre 2027" },
+] }));
+ok(an.ok && an.filas.map((f) => f.estado).join() === "listo,listo,ambiguo,cliente_nuevo,datos_incompletos,listo", `analizar lote: detecta ambiguos, clientes nuevos y datos faltantes (${an.filas?.map((f) => f.estado).join()})`);
+ok(an.filas[5].duplicadoDeFila === 1 && an.filas[0].posiblesDuplicados.length === 1, "analizar lote: duplicados dentro del lote y con facturas existentes");
+ok(JSON.parse(await tool("listar_lotes")).length === 0, "analizar no crea nada");
+
+const facturasLote = [];
+for (let i = 0; i < 49; i++) facturasLote.push({ identificacion: ced((i % 10) + 1), precio_unitario: String(20 + i), forma_pago: i % 3 ? "20" : "01", descripcion_adicional: `Mensualidad ficticia ${i + 1}` });
+facturasLote.push({ ...facturasLote[1] }); // duplicado intencional de la factura 2
+const tLote = await tool("preparar_lote", { origen: "excel", nota: "lote-ficticio.xlsx", facturas: facturasLote });
+const loteId = /Lote: (LOTE-\S+)/.exec(tLote)?.[1];
+const tokLote = /#t=([A-Za-z0-9_-]+)/.exec(tLote)?.[1];
+const totalEsperado = facturasLote.reduce((s, f) => s + Number(f.precio_unitario), 0);
+ok(tLote.startsWith("PENDIENTE DE APROBACIÓN — FACTURAS NO EMITIDAS") && tLote.includes("50 facturas") && tLote.includes(`Total $${totalEsperado}.00`), `previsualización consolidada: 50 facturas, total $${totalEsperado}.00`);
+ok(tLote.includes("POSIBLE DUPLICADO: repite la factura 2"), "el lote marca el duplicado");
+ok(!/aprobar_lote|emitir/.test(JSON.stringify((await rpc("tools/list", {})).tools.map((t) => t.name))), "el conector sigue sin herramientas para aprobar o emitir lotes");
+const vLote = await (await fetch(`${APR}/lotes/${loteId}`)).text();
+ok(vLote.includes("APROBAR Y EMITIR LAS FACTURAS MARCADAS") && vLote.includes("CANCELAR LOTE COMPLETO") && vLote.includes("Excluir"), "página de aprobación del lote con opciones individuales");
+ok(JSON.parse(await tool("consultar_lote", { lote_id: loteId })).estado === "PENDIENTE", "abrir el lote no emite nada");
+const versionLote = /name="version" value="([0-9a-f]{64})"/.exec(vLote)[1];
+const radios = [...vLote.matchAll(/name="d_(FAC-[^"]+)" value="(aprobar|excluir)"( checked)?/g)].filter((x) => x[3]).map((x) => [x[1], x[2]]);
+ok(radios.length === 50 && radios.filter((r) => r[1] === "excluir").length === 1, "el duplicado viene marcado como «Excluir»");
+const itemsLote = JSON.parse(await tool("consultar_lote", { lote_id: loteId })).facturas;
+const redir = await fetch(`${APR}/aprobar/${itemsLote[0].solicitud}`, { redirect: "manual" });
+ok(redir.status === 303 && redir.headers.get("location").includes(`/lotes/${loteId}`), "una factura del lote solo se decide desde el lote");
+ok((await tool("preparar_factura", { identificacion: itemsLote[0].identificacion, precio_unitario: "1", forma_pago: "01", descripcion_adicional: "x", corrige_a: itemsLote[0].solicitud })).includes("Xavier aún no revisa"), "la secretaría no puede reemplazar una factura de un lote no revisado");
+
+const decisionesLote = Object.fromEntries(radios.map(([id, d]) => [`d_${id}`, d]));
+decisionesLote[`d_${itemsLote[4].solicitud}`] = "corregir";
+decisionesLote[`m_${itemsLote[4].solicitud}`] = "El valor es 30";
+decisionesLote[`d_${itemsLote[7].solicitud}`] = "excluir";
+const postLote = (campos, origen = APR) => fetch(`${APR}/lotes/${loteId}`, { method: "POST", redirect: "manual",
+  headers: { "Content-Type": "application/x-www-form-urlencoded", ...(origen ? { Origin: origen } : {}) }, body: new URLSearchParams(campos) });
+ok((await postLote({ token: tokLote, version: versionLote, accion: "aprobar", ...decisionesLote }, null)).status === 403, "lote: rechaza envíos sin origen propio (CSRF)");
+ok((await (await postLote({ token: "x".repeat(43), version: versionLote, accion: "aprobar", ...decisionesLote })).text()).includes("Enlace inválido"), "lote: rechaza un token incorrecto");
+await fetch(`${SRI}/control/devolver`); // el SRI devolverá la PRIMERA factura que se envíe
+const recibidosAntes = (await (await fetch(`${SRI}/control/recibidos`)).json()).length;
+const t0 = Date.now();
+ok((await postLote({ token: tokLote, version: versionLote, accion: "aprobar", ...decisionesLote })).status === 303, "Xavier aprueba el lote con UNA sola autorización (47 facturas)");
+ok((await (await postLote({ token: tokLote, version: versionLote, accion: "aprobar", ...decisionesLote })).text()).includes("ya no está pendiente"), "el enlace del lote es de un solo uso");
+
+let cl;
+for (let i = 0; i < 150; i++) {
+  await fetch(`${APR}/lotes/${loteId}`); // la página abierta continúa el proceso (como Xavier mirando el resumen)
+  cl = JSON.parse(await tool("consultar_lote", { lote_id: loteId }));
+  if (cl.resumen.enProceso === 0) break;
+  await esperar(2000);
+}
+const seg = Math.round((Date.now() - t0) / 1000);
+ok(cl.resumen.autorizadas === 46 && cl.resumen.rechazadas === 1 && cl.resumen.noEmitidas === 3, `lote procesado en ${seg} s: ${cl.resumen.autorizadas} autorizadas, ${cl.resumen.rechazadas} rechazada, ${cl.resumen.noEmitidas} no emitidas`);
+const aprobadasOrden = cl.facturas.filter((f) => f.numero).sort((a, b) => a.n - b.n);
+const numeros = aprobadasOrden.map((f) => Number(f.numero.slice(-9)));
+ok(numeros.every((x, i) => i === 0 || x === numeros[i - 1] + 1) && new Set(numeros).size === numeros.length && numeros[0] === 4, `numeración secuencial sin saltos ni duplicados, en el orden del lote (${aprobadasOrden[0].numero} … ${aprobadasOrden.at(-1).numero})`);
+ok(cl.facturas.find((f) => f.estado === "DEVUELTA")?.n === 1 && cl.facturas.find((f) => f.n === 2).estado === "AUTORIZADA", "una factura rechazada no detiene las demás");
+
+// Corrección individual de una factura del lote
+const fCorr = cl.facturas.find((f) => f.estado === "CORRECCION_SOLICITADA");
+ok(fCorr?.motivo === "El valor es 30", "la secretaría ve el motivo de corrección de la factura del lote");
+const pc = await prep({ identificacion: fCorr.identificacion, precio_unitario: "30", descripcion_adicional: fCorr.descripcion, forma_pago: "01", corrige_a: fCorr.solicitud });
+const vc = /name="version" value="([0-9a-f]{64})"/.exec(await (await fetch(`${APR}/aprobar/${pc.id}`)).text())[1];
+await post(pc.id, { token: pc.token, version: vc, decision: "aprobar" });
+for (let i = 0; i < 20; i++) { await esperar(1000); if (JSON.parse(await tool("consultar_factura", { solicitud_id: pc.id })).estado === "AUTORIZADA") break; }
+
+// Reintentar solo la fallida (consultando primero al SRI)
+const antesRe = (await (await fetch(`${SRI}/control/recibidos`)).json()).length;
+ok((await fetch(`${APR}/lotes/${loteId}/reintentar`, { method: "POST", redirect: "manual", headers: { Origin: APR } })).status === 303, "Xavier pide reintentar solo las fallidas");
+for (let i = 0; i < 30; i++) {
+  await fetch(`${APR}/lotes/${loteId}`);
+  cl = JSON.parse(await tool("consultar_lote", { lote_id: loteId }));
+  if (cl.resumen.rechazadas === 0 && cl.resumen.enProceso === 0) break;
+  await esperar(1500);
+}
+ok(cl.resumen.autorizadas === 48 && cl.resumen.rechazadas === 0 && cl.resumen.pendientes === 0 && cl.estado === "TERMINADO", `resumen final: ${cl.resumen.autorizadas} autorizadas, ${cl.resumen.rechazadas} rechazadas, ${cl.resumen.pendientes} pendientes, ${cl.resumen.noEmitidas} no emitidas (${cl.resumen.totalAutorizado})`);
+const fRe = cl.facturas.find((f) => f.n === 1);
+ok(fRe.estado === "AUTORIZADA" && fRe.numero === aprobadasOrden[0].numero, `la factura reintentada conserva su número (${fRe.numero})`);
+const recibidosDespues = (await (await fetch(`${SRI}/control/recibidos`)).json()).length;
+ok(recibidosDespues - recibidosAntes === 48 && recibidosDespues - antesRe === 1, `el SRI registró exactamente una vez cada factura (${recibidosDespues - recibidosAntes})`);
+
+// ZIP con todos los comprobantes
+const zr = await fetch(`${APR}/lotes/${loteId}/zip`);
+const zipBytes = new Uint8Array(await zr.arrayBuffer());
+writeFileSync(join(dir, "lote.zip"), zipBytes);
+let listaZip = [];
+try {
+  execFileSync("unzip", ["-t", join(dir, "lote.zip")], { stdio: "pipe" });
+  listaZip = execFileSync("unzip", ["-Z1", join(dir, "lote.zip")], { encoding: "utf8" }).trim().split("\n");
+} catch (e) { ok(false, "ZIP inválido: " + e.message.slice(0, 120)); }
+ok(zr.headers.get("content-type") === "application/zip" && listaZip.filter((n) => n.endsWith(".pdf")).length === 48 && listaZip.filter((n) => n.endsWith(".xml")).length === 48 && listaZip.includes("resumen.csv"), `ZIP del lote: ${listaZip.length} archivos (48 RIDE + 48 XML + resumen), ${Math.round(zipBytes.length / 1024)} KB`);
+const unXml = execFileSync("unzip", ["-p", join(dir, "lote.zip"), listaZip.find((n) => n.endsWith(".xml"))], { encoding: "utf8" });
+writeFileSync(join(dir, "z.xml"), /<!\[CDATA\[([\s\S]*)\]\]>/.exec(unXml)[1]);
+try {
+  execFileSync("xmlsec1", ["--verify", "--trusted-pem", "tests/.cert/cert.pem", "--id-attr:id", "factura", "--id-attr:Id", "http://www.w3.org/2000/09/xmldsig#:KeyInfo", "--id-attr:Id", "http://uri.etsi.org/01903/v1.3.2#:SignedProperties", join(dir, "z.xml")], { stdio: "pipe" });
+  ok(true, "los XML del ZIP tienen firma válida");
+} catch (e) { ok(false, "firma del XML del ZIP: " + e.stderr); }
+const pz = execFileSync("unzip", ["-p", join(dir, "lote.zip"), listaZip.find((n) => n.endsWith(".pdf"))]);
+ok(pz.subarray(0, 5).toString() === "%PDF-", "los RIDE del ZIP son PDF");
+
+// El lote queda en los respaldos cifrados
+// Lotes incrementales de 50 KB: se crean hasta que solo quede la auditoría del propio respaldo.
+for (let i = 0; i < 120; i++) {
+  await fetch(`${APR}/respaldos`, { method: "POST", redirect: "manual", headers: { Origin: APR } });
+  const cambios = Number(/<span class="v">(\d+) cambios/.exec(await (await fetch(`${APR}/respaldos`)).text())?.[1] ?? 0);
+  if (cambios <= 3) break;
+}
+await descargarLotes(join(dir, "lotes3"));
+const s3 = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "lotes3"), "--sql", join(dir, "r3.sql")], { env: RC, encoding: "utf8" });
+const f3 = JSON.parse(s3.slice(0, s3.lastIndexOf("}") + 1)).filas;
+try {
+  const migraciones = ["0001_inicial.sql", "0002_respaldo_incremental.sql", "0003_lotes.sql"].map((f) => readFileSync(`workers/aprobacion/migrations/${f}`, "utf8")).join("\n");
+  writeFileSync(join(dir, "r3-todo.sql"), migraciones + "\n" + readFileSync(join(dir, "r3.sql"), "utf8"));
+  execFileSync("sqlite3", [join(dir, "r3.db"), `.read ${join(dir, "r3-todo.sql")}`], { maxBuffer: 1 << 26 });
+  const n = execFileSync("sqlite3", [join(dir, "r3.db"), `SELECT count(*) FROM historial_facturas; SELECT estado FROM lotes WHERE id='${loteId}';`], { encoding: "utf8" }).trim().split("\n");
+  ok(f3.lotes === 1 && n[0] === "51" && n[1] === "TERMINADO", `el lote y sus facturas están en el respaldo y se restauran (${n[0]} facturas autorizadas en total)`);
+} catch (e) { ok(false, "restauración del lote: " + e.message.slice(0, 160)); }
 
 console.log(fallos ? `\n${fallos} verificación(es) fallaron` : "\nTodas las verificaciones pasaron");
 process.exit(fallos ? 1 : 0);

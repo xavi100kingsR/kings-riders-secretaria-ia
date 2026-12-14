@@ -1,7 +1,16 @@
 export interface Env {
   DB: D1Database;
   /** Enlace a este mismo Worker (entrypoint Motor): cada paso de la emisión corre en su propia invocación. */
-  MOTOR?: { paso(id: string): Promise<boolean>; respaldo(margenSegundos: number): Promise<unknown> };
+  MOTOR?: {
+    paso(id: string): Promise<boolean>;
+    respaldo(margenSegundos: number): Promise<unknown>;
+    /** Procesa una factura completa (en su propia invocación) y devuelve solo su estado. */
+    procesar(id: string): Promise<{ estado: string; ultimo_error: string | null } | null>;
+    /** Lee (o regenera) un documento autorizado y calcula su CRC-32 para el ZIP del lote. */
+    archivo(clave: string, tipo: "pdf" | "xml"): Promise<{ ruta: string; datos: Uint8Array; crc: number } | null>;
+    /** Arma y valida hasta 20 versiones de facturas de un lote (en su propia invocación). */
+    versiones(partes: Parameters<typeof import("./lotes").construirVersiones>[1]): ReturnType<typeof import("./lotes").construirVersiones>;
+  };
   /** "local" solo en desarrollo. Cualquier otro valor exige Cloudflare Access. */
   ENTORNO?: string;
   /** Correo autorizado (Xavier). Variable del panel de Cloudflare, no del repositorio. */

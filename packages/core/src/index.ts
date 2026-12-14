@@ -8,3 +8,4 @@ export * from "./sri";
 export * from "./ride";
 export * from "./code128";
 export * from "./pdf";
+export * from "./zip";

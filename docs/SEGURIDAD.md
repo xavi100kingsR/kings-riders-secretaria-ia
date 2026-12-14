@@ -13,6 +13,12 @@
 - Abrir el enlace (GET) **nunca** emite. Aprobar requiere dos toques ("APROBAR" y "SÍ, EMITIR AHORA").
 - `POST` exige el mismo origen (anti-CSRF), el token y el hash de la versión vista.
 - Una corrección crea otra versión y marca la anterior como `REEMPLAZADA`: la aprobación anterior queda inválida.
+- **Lotes**: un único enlace por lote (mismas reglas: token de un solo uso guardado como hash, caducidad, mismo origen,
+  dos toques). El hash de versión del lote cubre la lista exacta de facturas y la versión de cada una. La decisión
+  (aprobar, corregir o excluir cada factura, o cancelar todo) se guarda en **una transacción**: si el enlace ya se usó,
+  no cambia nada. Las facturas de un lote no tienen enlace propio y la secretaría no puede reemplazarlas antes de que
+  Xavier revise el lote. El conector MCP solo puede analizar, preparar y consultar lotes.
+- Reintentar fallidas y reanudar un lote detenido solo es posible desde la página privada (Access + mismo origen).
 
 ## Firma electrónica
 - Se carga una sola vez desde `/firma` (deshabilitado: `PERMITIR_CARGA_FIRMA = "no"`).
@@ -30,6 +36,9 @@
 - Antes de reenviar tras un error de red, se consulta la autorización por clave de acceso; se reenvía siempre el
   **mismo** XML firmado (código 43 "clave registrada" se trata como recibido). Nunca se genera otro número.
 - Aviso de posible duplicado (mismo cliente, valor y descripción) en la previsualización y en la interfaz.
+- En lotes: los duplicados (con facturas existentes o dentro del lote) vienen marcados como «Excluir»; los números se
+  asignan en el orden del lote, uno por uno, con la misma transacción. Un lote no puede cambiar de facturas ni una
+  factura de lote (*triggers*); los lotes no se pueden borrar.
 
 ## Datos
 - Prohibido borrar clientes, solicitudes, versiones, documentos y auditoría (*triggers*).
