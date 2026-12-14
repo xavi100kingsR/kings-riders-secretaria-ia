@@ -5,7 +5,7 @@
  * - Expone a la secretaría (conector MCP) una API interna SIN funciones de aprobar, firmar o emitir.
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { consultarAutorizacion, resolverBaseUrl, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type Emisor, type FormaPago, REGIMENES, leyendaDeRegimen, type Regimen } from "../../../packages/core/src";
+import { AMBIENTE, consultarAutorizacion, resolverBaseUrl, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type Emisor, type FormaPago, REGIMENES, leyendaDeRegimen, type Regimen } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { verificarAcceso } from "./auth";
 import {
@@ -21,6 +21,7 @@ import {
   leerArchivo, listarLotes, nombreEnZip, obtenerLote, prepararLote, procesarResumen, reanudarLote, reintentarFallidas, resumenCsv, resumir,
   type DecisionFactura, type FilaLote, type ItemLote,
 } from "./lotes";
+import { configCorreo, destinatarioPermitido, encolarEnvio, enviosDe, guardarConfigCorreo, procesarEnvio, procesarEnviosPendientes } from "./correo";
 import { NOMBRE_ESTADO, filas, pagina, vistaAprobacion, vistaAprobacionLote, vistaEstadoLote } from "./ui";
 import { aBytes, aleatorioBase64Url, escaparHtml as e, horaLegible } from "./util";
 
@@ -41,6 +42,9 @@ export class Motor extends WorkerEntrypoint<Env> {
   }
   async archivo(clave: string, tipo: "pdf" | "xml") {
     return leerArchivo(this.env, clave, tipo);
+  }
+  async correo(envioId: string) {
+    return procesarEnvio(this.env, envioId);
   }
   async respaldo(margenSegundos: number) {
     const r = await crearRespaldo(this.env, margenSegundos);
@@ -91,6 +95,11 @@ export class SecretariaAPI extends WorkerEntrypoint<Env> {
       documentos: s.estado === "AUTORIZADA"
         ? { pdf: `${base}/documento/${s.clave_acceso}/pdf`, xml: `${base}/documento/${s.clave_acceso}/xml` }
         : null,
+      ambiente: s.ambiente === "2" ? "PRODUCCIÓN" : "PRUEBAS",
+      // Solo lectura: la secretaría ve el resultado de los envíos por correo, pero no puede enviar.
+      envios: s.estado === "AUTORIZADA"
+        ? (await enviosDe(this.env, s.id)).map((v) => ({ destinatario: v.destinatario, estado: v.estado, error: v.estado === "ERROR" ? v.ultimo_error : null, enviadoEn: v.enviado_en }))
+        : [],
     };
   }
   /** Revisa un lote sin crear nada: clientes nuevos, ambiguos, datos incompletos y posibles duplicados. */
@@ -161,6 +170,7 @@ async function panel(env: Env, nonce: string): Promise<Response> {
 <a class="btn btn-sec" href="/clientes">Clientes e historial</a>
 <a class="btn btn-sec" href="/respaldos">Ver respaldos</a>
 <a class="btn btn-sec" href="/configuracion/emisor">Datos del emisor (RUC)</a>
+<a class="btn btn-sec" href="/configuracion/correo">Correo para enviar facturas</a>
 <a class="btn btn-sec" href="/diagnostico/sri">Diagnóstico de conexión con el SRI</a>
 <a class="btn btn-sec" href="/exportar">Exportar todos los datos (JSON)</a>`, nonce);
 }
@@ -186,6 +196,15 @@ async function vistaSolicitud(env: Env, id: string, nonce: string): Promise<Resp
   const docs = s.estado === "AUTORIZADA"
     ? `<a class="btn btn-aprobar" href="/documento/${e(s.clave_acceso!)}/pdf">Descargar RIDE (PDF)</a><a class="btn btn-sec" href="/documento/${e(s.clave_acceso!)}/xml">Descargar XML autorizado</a>`
     : "";
+  const envios = s.estado === "AUTORIZADA" ? await enviosDe(env, s.id) : [];
+  const correoCliente = datos.comprador.correo ?? "";
+  const ESTADO_ENVIO: Record<string, string> = { PENDIENTE: "En cola", ENVIANDO: "Enviando…", ENVIADO: "ENVIADO", ERROR: "ERROR" };
+  const bloqueEnvios = s.estado === "AUTORIZADA" ? `<div class="tarjeta"><h2>Envío al cliente por correo</h2>
+${envios.map((v) => `<div class="fila lista"><span class="k">${e(v.destinatario)}<br><small>${e(horaLegible(v.enviado_en ?? v.creado_en))} · ${e(v.motivo)} · intento ${v.intentos}</small></span><span class="v"><span class="chip">${e(ESTADO_ENVIO[v.estado] ?? v.estado)}</span>${v.ultimo_error && v.estado !== "ENVIADO" ? `<br><small>${e(v.ultimo_error.slice(0, 160))}</small>` : ""}</span></div>`).join("") || "<p class='nota'>Aún no se ha enviado.</p>"}
+<form method="post" action="/solicitud/${e(s.id)}/enviar"><label class="nota">Enviar RIDE (PDF) y XML a:</label>
+<input type="search" name="destinatario" value="${e(destinatarioPermitido(env, correoCliente) ? (env.ADMIN_EMAIL ?? "") : correoCliente)}" autocomplete="off" inputmode="email"><br><br>
+<button class="btn btn-sec">${envios.length ? "Reenviar (no vuelve a facturar)" : "Enviar ahora"}</button></form>
+${AMBIENTE === "1" ? "<p class='nota'>Ambiente de PRUEBAS: solo se envía a tu propio correo.</p>" : ""}</div>` : "";
   const evidencia = s.clave_acceso
     ? `<a class="btn btn-sec" href="/solicitud/${e(s.id)}/sri">Comprobar ahora en el SRI y ver evidencias</a>`
     : "";
@@ -194,6 +213,7 @@ async function vistaSolicitud(env: Env, id: string, nonce: string): Promise<Resp
 ${Object.keys(resultado).length ? `<div class="tarjeta"><h2>Resultado</h2>${filas(resultado)}</div>` : ""}
 ${docs}
 ${evidencia}
+${bloqueEnvios}
 ${reintento}
 ${s.lote_id ? `<a class="btn btn-sec" href="/lotes/${e(s.lote_id)}">Ver el lote ${e(s.lote_id)}</a>` : ""}
 <div class="tarjeta"><h2>Datos</h2>${filas(previsualizacion(emisor, datos))}</div>
@@ -282,6 +302,23 @@ ${campo("contribuyenteEspecial", "Contribuyente especial: número de resolución
 ${campo("agenteRetencion", "Agente de retención: número de resolución (solo si aplica)")}
 <label><input type="checkbox" name="confirmo" value="si"> Confirmo que estos datos son correctos</label><br><br>
 <button class="btn btn-aprobar">Guardar datos del emisor</button></form>
+<a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+}
+
+async function vistaCorreo(env: Env, nonce: string, mensaje?: string): Promise<Response> {
+  const c = await configCorreo(env);
+  return pagina("Correo para enviar facturas", `
+<div class="banda info">CORREO PARA ENVIAR FACTURAS</div>
+${mensaje ? `<div class="banda pendiente">${e(mensaje)}</div>` : ""}
+<div class="tarjeta">${filas({ "Remitente": c?.remitente ?? "Sin configurar", "Contraseña de aplicación": c?.claveGuardada ? "Guardada (cifrada)" : "Falta", "Envío automático al autorizar": c?.automatico ? "Activado" : "Desactivado", "Ambiente": AMBIENTE === "1" ? "PRUEBAS: solo se envía a tu propio correo" : "PRODUCCIÓN" })}</div>
+<form method="post" class="tarjeta">
+<p class="nota">Las facturas salen desde tu Gmail (quedan en «Enviados»). Gmail exige una <strong>contraseña de aplicación</strong> (no tu contraseña normal): myaccount.google.com → Seguridad → Verificación en dos pasos → Contraseñas de aplicaciones. Se guarda cifrada y nadie puede volver a verla. Sin costo.</p>
+<label class="nota">Tu dirección de Gmail</label><input type="search" name="remitente" value="${e(c?.remitente ?? "")}" inputmode="email" autocomplete="off" required><br><br>
+<label class="nota">Nombre que verá el cliente</label><input type="search" name="nombre" value="${e(c?.nombre ?? "BMX KINGS RIDERS ECUADOR")}" autocomplete="off" required><br><br>
+<label class="nota">Contraseña de aplicación (16 letras)${c?.claveGuardada ? " — déjala vacía para conservar la guardada" : ""}</label><input type="password" name="clave" autocomplete="off"><br><br>
+<label><input type="checkbox" name="automatico" value="si"${c?.automatico ? " checked" : ""}> Enviar automáticamente cada factura autorizada al correo del cliente</label><br><br>
+<button class="btn btn-aprobar">Guardar</button></form>
+<a class="btn btn-sec" href="/envios">Ver registro de envíos</a>
 <a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
 }
 
@@ -482,6 +519,35 @@ export default {
       return Response.redirect(`${url.origin}/solicitud/${m[1]}`, 303);
     }
 
+    m = /^\/solicitud\/([A-Za-z0-9-]+)\/enviar$/.exec(ruta);
+    if (m && req.method === "POST") {
+      const f = await req.formData();
+      const previos = await enviosDe(env, m[1]);
+      const r = await encolarEnvio(env, m[1], String(f.get("destinatario") ?? ""), previos.length ? "reenvio" : "manual", actor);
+      if (!r.ok) return pagina("No se pudo enviar", `<div class="banda mal">${e(r.error)}</div><a class="btn btn-sec" href="/solicitud/${e(m[1])}">Volver a la factura</a>`, nonce);
+      ctx.waitUntil(env.MOTOR ? env.MOTOR.correo(r.id) : procesarEnvio(env, r.id));
+      return Response.redirect(`${url.origin}/solicitud/${m[1]}`, 303);
+    }
+    if (ruta === "/configuracion/correo" && req.method === "GET") return vistaCorreo(env, nonce);
+    if (ruta === "/configuracion/correo" && req.method === "POST") {
+      const f = await req.formData();
+      const v = (k: string) => String(f.get(k) ?? "").trim();
+      try {
+        await guardarConfigCorreo(env, { remitente: v("remitente").toLowerCase(), nombre: v("nombre"), automatico: v("automatico") === "si" }, v("clave") || null, actor);
+        const c = await configCorreo(env);
+        if (!c?.claveGuardada) return vistaCorreo(env, nonce, "Guardado. Falta la contraseña de aplicación de Gmail.");
+        return vistaCorreo(env, nonce, "Configuración de correo guardada.");
+      } catch (err) {
+        return vistaCorreo(env, nonce, (err as Error).message);
+      }
+    }
+    if (ruta === "/envios" && req.method === "GET") {
+      const r = (await env.DB.prepare("SELECT e.id, e.solicitud_id, e.destinatario, e.estado, e.intentos, e.ultimo_error, e.creado_en, s.serie, s.secuencial FROM envios e JOIN solicitudes s ON s.id = e.solicitud_id ORDER BY e.creado_en DESC LIMIT 100")
+        .all<{ id: string; solicitud_id: string; destinatario: string; estado: string; intentos: number; ultimo_error: string | null; creado_en: string; serie: string; secuencial: number }>()).results;
+      return pagina("Envíos por correo", `<div class="banda info">ENVÍOS POR CORREO</div><div class="tarjeta">${
+        r.map((x) => `<div class="fila lista"><a class="k" href="/solicitud/${e(x.solicitud_id)}">${e(x.serie)}-${String(x.secuencial).padStart(9, "0")}<br><small>${e(x.destinatario)} · ${e(horaLegible(x.creado_en))}</small></a><span class="v"><span class="chip">${e(x.estado)}</span>${x.ultimo_error && x.estado !== "ENVIADO" ? `<br><small>${e(x.ultimo_error.slice(0, 120))}</small>` : ""}</span></div>`).join("") || "<p class='nota'>Aún no hay envíos.</p>"
+      }</div><a class="btn btn-sec" href="/configuracion/correo">Configurar el correo</a><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+    }
     m = /^\/solicitud\/([A-Za-z0-9-]+)\/sri$/.exec(ruta);
     if (m && req.method === "GET") return vistaEvidenciaSri(env, m[1], actor, nonce);
     m = /^\/solicitud\/([A-Za-z0-9-]+)\/sri\/(\d+)$/.exec(ruta);
@@ -599,6 +665,7 @@ export default {
     // Cada trabajo pesado corre en su propia invocación a través de MOTOR.
     void evento;
     ctx.waitUntil(procesarPendientes(env));
+    ctx.waitUntil(procesarEnviosPendientes(env));
     ctx.waitUntil(caducarLotes(env).then(() => avanzarLotesPendientes(env)));
     ctx.waitUntil(env.MOTOR ? env.MOTOR.respaldo(60).then(() => undefined) : crearRespaldo(env, 60).then(() => undefined));
   },

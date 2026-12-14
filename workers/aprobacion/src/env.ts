@@ -4,6 +4,8 @@ export interface Env {
   MOTOR?: {
     paso(id: string): Promise<boolean>;
     respaldo(margenSegundos: number): Promise<unknown>;
+    /** Envía un correo registrado (factura al cliente), en su propia invocación. */
+    correo(envioId: string): Promise<string>;
     /** Procesa una factura completa (en su propia invocación) y devuelve solo su estado. */
     procesar(id: string): Promise<{ estado: string; ultimo_error: string | null } | null>;
     /** Lee (o regenera) un documento autorizado y calcula su CRC-32 para el ZIP del lote. */
@@ -33,4 +35,6 @@ export interface Env {
   FIRMA_P12_B64_LOCAL?: string;
   FIRMA_P12_CLAVE_LOCAL?: string;
   AUTH_LOCAL_EMAIL?: string;
+  /** Solo en local: puerto del servidor SMTP de prueba (sin TLS). */
+  SMTP_LOCAL_PUERTO?: string;
 }
