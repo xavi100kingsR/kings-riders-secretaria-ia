@@ -57,6 +57,12 @@ jobs:
             printf '⏸️ Despliegue en espera — %s\n\nFaltan los secretos de GitHub:%s\n' "$(date -u +%FT%TZ)" "$faltan" > salida/despliegue.md
           fi
 
+      - name: Verificar el token (solo lectura) mientras faltan otros secretos
+        if: steps.cred.outputs.faltan != '' && !contains(steps.cred.outputs.faltan, 'CLOUDFLARE_API_TOKEN')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/desplegar.mjs --verificar-token
+
       - name: Desplegar y verificar
         if: steps.cred.outputs.faltan == ''
         env:

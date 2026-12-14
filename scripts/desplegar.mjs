@@ -52,6 +52,7 @@ function guardarInforme(ok) {
 }
 
 const TOKEN = process.env.CLOUDFLARE_API_TOKEN;
+if (process.argv.includes("--verificar-token")) await verificarToken();
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
 const RESPALDO_CLAVE = process.env.RESPALDO_CLAVE ?? "";
 if (!TOKEN) fallar("Falta el secreto CLOUDFLARE_API_TOKEN en GitHub.");
@@ -65,6 +66,41 @@ if (process.env.EMISOR_JSON) {
     fallar("El secreto EMISOR_JSON no es JSON válido.");
   }
   if (emisorReal.ptoEmi === "100") fallar("El punto de emisión 100 pertenece al Facturador SRI: no se puede usar.");
+}
+
+/** Solo lecturas: confirma que el token sirve y ve una sola cuenta, sin crear ni cambiar nada. */
+async function verificarToken() {
+  log("## Verificación del token de Cloudflare (solo lectura)");
+  if (!TOKEN) fallar("Falta el secreto CLOUDFLARE_API_TOKEN en GitHub.");
+  let cuentas = [];
+  try { cuentas = await cf("GET", "/accounts?per_page=50"); } catch (e) { fallar(`El token no es válido o no puede leer la cuenta: ${e.message}`); }
+  log(`- ${cuentas.length === 1 ? "✅" : "❌"} Cuentas visibles: ${cuentas.length}${cuentas.length === 1 ? ` (${cuentas[0].name})` : " (debe ser solo la cuenta de la secretaría)"}`);
+  if (cuentas.length !== 1) fallar("Limita el token a la cuenta independiente.");
+  const A = `/accounts/${cuentas[0].id}`;
+  const v = await cf("GET", `${A}/tokens/verify`).catch(() => cf("GET", "/user/tokens/verify")).catch(() => null);
+  if (v) log(`- ✅ Token activo${v.expires_on ? `, vence ${v.expires_on}` : ""}`);
+  const pruebas = [
+    ["Workers (subdominio)", `${A}/workers/subdomain`, true],
+    ["Workers (scripts)", `${A}/workers/scripts`],
+    ["D1", `${A}/d1/database`],
+    ["KV", `${A}/storage/kv/namespaces`],
+    ["Access: organización (Zero Trust)", `${A}/access/organizations`],
+    ["Access: aplicaciones", `${A}/access/apps`],
+    ["Access: políticas", `${A}/access/policies`],
+    ["Access: proveedores de identidad", `${A}/access/identity_providers`],
+  ];
+  let ok = true;
+  for (const [nombre, ruta, opcional] of pruebas) {
+    try { await cf("GET", ruta); log(`- ✅ ${nombre}`); }
+    catch (e) {
+      const sinSub = opcional && /subdomain/i.test(e.message);
+      if (!sinSub) ok = false;
+      log(`- ${sinSub ? "ℹ️" : "❌"} ${nombre}: ${sinSub ? "aún sin subdominio (el despliegue lo crea)" : e.message}`);
+    }
+  }
+  log(ok ? "\nEl token tiene los permisos necesarios. Faltan solo los secretos ADMIN_EMAIL y RESPALDO_CLAVE." : "\nRevisa los permisos marcados con ❌ en el token.");
+  guardarInforme(ok);
+  process.exit(ok ? 0 : 1);
 }
 
 async function cf(metodo, ruta, cuerpo, { permitir404 = false } = {}) {
