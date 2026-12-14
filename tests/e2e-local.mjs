@@ -86,6 +86,11 @@ const version1 = /name="version" value="([0-9a-f]{64})"/.exec(vista)[1];
 const post = (id, campos, origen = APR) => fetch(`${APR}/aprobar/${id}`, { method: "POST", redirect: "manual",
   headers: { "Content-Type": "application/x-www-form-urlencoded", ...(origen ? { Origin: origen } : {}) }, body: new URLSearchParams(campos) });
 ok((await post(p1.id, { token: p1.token, version: version1, decision: "aprobar" }, null)).status === 403, "rechaza envíos sin origen propio (CSRF)");
+const postH = (h) => fetch(`${APR}/aprobar/${p1.id}`, { method: "POST", redirect: "manual", headers: { "Content-Type": "application/x-www-form-urlencoded", ...h }, body: new URLSearchParams({ token: "x".repeat(43), version: version1, decision: "aprobar" }) });
+ok((await postH({ Origin: "null" })).status === 403, "rechaza Origin null sin Sec-Fetch-Site");
+ok((await postH({ Origin: "https://otro.example", "Sec-Fetch-Site": "same-origin" })).status === 403, "rechaza un Origin ajeno aunque diga same-origin");
+ok((await postH({ "Sec-Fetch-Site": "cross-site" })).status === 403, "rechaza envíos cross-site");
+ok((await (await postH({ Origin: "null", "Sec-Fetch-Site": "same-origin" })).text()).includes("Enlace inválido"), "acepta el formulario propio de Safari (Origin null + same-origin)");
 ok((await (await post(p1.id, { token: "x".repeat(43), version: version1, decision: "aprobar" })).text()).includes("Enlace inválido"), "rechaza un token incorrecto");
 ok((await (await post(p1.id, { token: p1.token, version: "0".repeat(64), decision: "aprobar" })).text()).includes("cambió"), "rechaza una versión distinta");
 

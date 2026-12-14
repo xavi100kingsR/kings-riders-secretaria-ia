@@ -133,9 +133,13 @@ function noAutorizado(): Response {
   return new Response("Acceso restringido.", { status: 403, headers: { "Cache-Control": "no-store" } });
 }
 
+// Protección CSRF. Los navegadores envían "Origin: null" en un POST si la página tiene Referrer-Policy no-referrer
+// (así le pasó a Xavier en Safari al guardar el emisor), por eso también se acepta Sec-Fetch-Site: same-origin,
+// cabecera que ninguna página puede falsificar. Un Origin de otro sitio se rechaza siempre.
 function mismoOrigen(req: Request): boolean {
   const origen = req.headers.get("Origin");
-  return !!origen && origen === new URL(req.url).origin;
+  if (origen && origen !== "null") return origen === new URL(req.url).origin;
+  return req.headers.get("Sec-Fetch-Site") === "same-origin";
 }
 
 async function panel(env: Env, nonce: string): Promise<Response> {
