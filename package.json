@@ -4,9 +4,10 @@
   "description": "Secretaría IA Kings Riders Ecuador: facturación electrónica SRI (fase de pruebas)",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -p .",
+    "typecheck": "node scripts/construir-firma-cliente.mjs && tsc -p . && tsc -p workers/aprobacion/cliente",
     "dev:aprobacion": "wrangler dev -c workers/aprobacion/wrangler.jsonc",
-    "dev:mcp": "wrangler dev -c workers/mcp/wrangler.jsonc"
+    "dev:mcp": "wrangler dev -c workers/mcp/wrangler.jsonc",
+    "pretest": "node scripts/construir-firma-cliente.mjs"
   },
   "repository": {
     "type": "git",

@@ -25,7 +25,7 @@ Método: revisión manual + pruebas automáticas (33 unitarias, 47 verificacione
 | Registrar clientes exige `confirmado_por_xavier`; es una regla de procedimiento para Claude, **no** un control criptográfico (un cliente mal registrado no puede emitirse sin la aprobación de Xavier, que muestra todos los datos) | e2e |
 
 ## Firma y secretos
-- La contraseña del .p12 se usa una vez al cargar y **se descarta**; se guarda la clave privada cifrada (AES-256-GCM, HKDF desde `FIRMA_KEK`). Ninguna ruta la devuelve. Carga deshabilitada (`PERMITIR_CARGA_FIRMA=no`). Prueba unitaria: el material guardado no contiene la contraseña ni texto legible.
+- El .p12 y su contraseña se abren en el navegador de Xavier y **no llegan a Cloudflare**; se guarda la clave privada cifrada (AES-256-GCM, HKDF desde `FIRMA_KEK`). Ninguna ruta la devuelve. Carga deshabilitada (`PERMITIR_CARGA_FIRMA=no`). Prueba unitaria: el material guardado no contiene la contraseña ni texto legible.
 - Ningún secreto en el repositorio (`.gitignore` cubre `.dev.vars`, `.p12`, `.pem`). Revisado el historial de git.
 
 ## Numeración y duplicados
@@ -33,12 +33,12 @@ Método: revisión manual + pruebas automáticas (33 unitarias, 47 verificacione
 - Corte de red tras el envío: estado `INCIERTO` → consulta de autorización → mismo XML y misma clave. e2e: el SRI recibió exactamente un comprobante por factura.
 
 ## Datos
-- Prohibido borrar (triggers). Auditoría inmutable. Respaldo cifrado diario con verificación; restauración probada en SQLite (fuera de Cloudflare y de Claude). D1 Time Travel adicional (7 días en plan gratuito).
+- Prohibido borrar (triggers). Auditoría inmutable. Respaldos cifrados incrementales (cada 2 min) con verificación; restauración probada en SQLite (fuera de Cloudflare y de Claude). D1 Time Travel adicional (7 días en plan gratuito).
 
 ## Hallazgos y mejoras aplicadas en esta revisión
 1. **Corregido**: `offline_access` añadido al OAuth para que Claude (iPhone/iPad) no pierda la sesión del conector.
 2. **Corregido**: búsqueda de clientes sin tildes ni mayúsculas ("Maria Perez" → "MARÍA FERNANDA PÉREZ LÓPEZ").
-3. **Corregido**: el PDF se genera con un motor propio en 2–3,5 ms (antes 13–55 ms), dentro del límite de 10 ms del plan gratuito.
+3. **Corregido**: el PDF se genera con un motor propio en 2–3,5 ms (antes 13–55 ms), dentro del límite de 10 ms del plan gratuito. Ver [PLAN-GRATUITO.md](PLAN-GRATUITO.md).
 4. **Riesgo residual**: quien tenga permiso de desplegar Workers en la cuenta de Cloudflare podría publicar código que use la firma. Mitigación: cuenta exclusiva o roles por Worker (ver PUESTA-EN-MARCHA) y rama `main` protegida.
 5. **Riesgo residual**: el correo de Xavier en Access es la llave maestra. Activar 2FA/passkey en ese correo y en Cloudflare.
 6. **Corregido (11/12/2026, con respuestas reales del SRI)**: el SRI anida `<mensaje>` dentro de `<mensaje>`; se perdían el texto, la información adicional y el tipo del error. Ahora se leen completos.

@@ -101,32 +101,56 @@ async function cambiarEstado(env: Env, id: string, estado: string, error?: strin
   ).bind(estado, error ?? null, ahoraIso(), ...cols.map((c) => extra[c]), id).run();
 }
 
-async function guardarDocumentos(env: Env, s: Solicitud, xmlAutorizado: string, numeroAut: string, fechaAut: string) {
-  const emisor = emisorDe(env);
+function rutaDocumento(env: Env, s: Solicitud): string {
   const datos = JSON.parse(s.datos_json) as DatosFactura;
-  const numero = numeroFactura(emisor, s.secuencial!);
-  const [dd, mm, aaaa] = datos.fechaEmision.split("/");
-  void dd;
-  const ruta = `${aaaa}/${mm}/${s.identificacion}/${numero}`;
-  const pdf = await generarRide({ emisor, factura: datos, numero, claveAcceso: s.clave_acceso!, numeroAutorizacion: numeroAut, fechaAutorizacion: fechaAut, ambiente: "PRUEBAS" });
-  const xmlBytes = new TextEncoder().encode(xmlAutorizado);
-  await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
-      .bind(s.clave_acceso, "xml", `${ruta}.xml`, xmlBytes, await sha256Hex(xmlBytes), ahoraIso()),
-    env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
-      .bind(s.clave_acceso, "pdf", `${ruta}.pdf`, pdf, await sha256Hex(pdf), ahoraIso()),
-  ]);
+  const [, mm, aaaa] = datos.fechaEmision.split("/");
+  return `${aaaa}/${mm}/${s.identificacion}/${numeroFactura(emisorDe(env), s.secuencial!)}`;
 }
 
-/** Avanza la solicitud tanto como sea posible. Seguro de llamar varias veces. */
-export async function procesar(env: Env, id: string): Promise<Solicitud | null> {
+async function guardarXmlAutorizado(env: Env, s: Solicitud, xmlAutorizado: string) {
+  const xmlBytes = new TextEncoder().encode(xmlAutorizado);
+  await env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
+    .bind(s.clave_acceso, "xml", `${rutaDocumento(env, s)}.xml`, xmlBytes, await sha256Hex(xmlBytes), ahoraIso()).run();
+}
+
+/** Genera y guarda el RIDE. Se puede regenerar siempre a partir de la solicitud autorizada (p. ej. tras restaurar). */
+export async function guardarRide(env: Env, s: Solicitud): Promise<Uint8Array> {
+  if (s.estado !== "AUTORIZADA" || !s.numero_autorizacion) throw new Error("La factura no está autorizada.");
+  const emisor = emisorDe(env);
+  const datos = JSON.parse(s.datos_json) as DatosFactura;
+  const pdf = await generarRide({
+    emisor, factura: datos, numero: numeroFactura(emisor, s.secuencial!), claveAcceso: s.clave_acceso!,
+    numeroAutorizacion: s.numero_autorizacion, fechaAutorizacion: s.fecha_autorizacion ?? "", ambiente: "PRUEBAS",
+  });
+  await env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
+    .bind(s.clave_acceso, "pdf", `${rutaDocumento(env, s)}.pdf`, pdf, await sha256Hex(pdf), ahoraIso()).run();
+  return pdf;
+}
+
+const EN_CURSO = ["APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO"];
+
+/** Ejecuta un único paso de la emisión. Ver `procesar`. Devuelve true si queda otro paso inmediato. */
+export async function pasoEmision(env: Env, id: string): Promise<boolean> {
   if (PRODUCCION_HABILITADA as boolean) throw new Error("Configuración inesperada: producción no debe estar habilitada en esta fase.");
   let s = await obtenerSolicitud(env, id);
-  if (!s || !["APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO"].includes(s.estado)) return s;
-  if (!(await reservar(env, id))) return s;
+  if (!s) return false;
+  if (s.estado === "AUTORIZADA") {
+    // Último paso, aparte: el RIDE (PDF) se genera en su propia invocación.
+    if (s.clave_acceso && !(await env.DB.prepare("SELECT 1 FROM documentos WHERE clave_acceso=? AND tipo='pdf'").bind(s.clave_acceso).first())) {
+      await guardarRide(env, s);
+    }
+    return false;
+  }
+  if (!EN_CURSO.includes(s.estado)) return false;
   try {
-    s = await asignarNumeracion(env, s);
-    s = await firmar(env, s);
+    if (s.secuencial === null) {
+      await asignarNumeracion(env, s);
+      return true;
+    }
+    if (!s.xml_firmado) {
+      await firmar(env, s);
+      return true;
+    }
     const sri = opcionesSri(env);
 
     // Si hubo un intento previo, primero se consulta: jamás se reenvía a ciegas.
@@ -136,11 +160,11 @@ export async function procesar(env: Env, id: string): Promise<Solicitud | null> 
       if (a.estado === "NO AUTORIZADO") {
         await cambiarEstado(env, id, "NO_AUTORIZADA", JSON.stringify(a.mensajes));
         await auditar(env, "sistema", "no_autorizada", id, a.mensajes);
-        return obtenerSolicitud(env, id);
+        return false;
       }
       if (a.estado === "EN PROCESAMIENTO" || s.estado === "RECIBIDA") {
         await liberar(env, id, 60);
-        return obtenerSolicitud(env, id);
+        return false;
       }
       // SIN RESPUESTA: el SRI no tiene el comprobante, se puede enviar el MISMO XML (misma clave).
     }
@@ -150,7 +174,7 @@ export async function procesar(env: Env, id: string): Promise<Solicitud | null> 
     if (r.estado === "DEVUELTA" && !r.claveYaRegistrada && !r.enProcesamiento) {
       await cambiarEstado(env, id, "DEVUELTA", JSON.stringify(r.mensajes));
       await auditar(env, "sistema", "devuelta", id, r.mensajes);
-      return obtenerSolicitud(env, id);
+      return false;
     }
     await cambiarEstado(env, id, "RECIBIDA");
     await auditar(env, "sistema", "recibida", id);
@@ -161,10 +185,10 @@ export async function procesar(env: Env, id: string): Promise<Solicitud | null> 
     if (a.estado === "NO AUTORIZADO") {
       await cambiarEstado(env, id, "NO_AUTORIZADA", JSON.stringify(a.mensajes));
       await auditar(env, "sistema", "no_autorizada", id, a.mensajes);
-      return obtenerSolicitud(env, id);
+      return false;
     }
     await liberar(env, id, 30);
-    return obtenerSolicitud(env, id);
+    return false;
   } catch (e) {
     const msg = (e as Error).message;
     if (e instanceof ErrorConexionSri) {
@@ -176,20 +200,38 @@ export async function procesar(env: Env, id: string): Promise<Solicitud | null> 
       await auditar(env, "sistema", "error_proceso", id, { error: msg });
       await liberar(env, id, 300);
     }
-    return obtenerSolicitud(env, id);
+    return false;
   }
 }
 
-async function finalizar(env: Env, s: Solicitud, xml: string, numeroAut: string, fechaAut: string) {
-  await guardarDocumentos(env, s, xml, numeroAut, fechaAut);
+/**
+ * Avanza la solicitud tanto como sea posible. Seguro de llamar varias veces.
+ * Plan gratuito de Cloudflare (10 ms de CPU por invocación): cada paso (numerar, firmar, SRI, RIDE) corre en
+ * una invocación distinta a través del enlace `MOTOR` (el propio Worker, RPC no expuesto a internet).
+ * Este orquestador casi no usa CPU: solo espera.
+ */
+export async function procesar(env: Env, id: string, paso: (id: string) => Promise<boolean> = (i) => (env.MOTOR ? env.MOTOR.paso(i) : pasoEmision(env, i))): Promise<Solicitud | null> {
+  const s = await obtenerSolicitud(env, id);
+  if (!s) return null;
+  if (EN_CURSO.includes(s.estado)) {
+    if (!(await reservar(env, id))) return s;
+  } else if (s.estado !== "AUTORIZADA") return s;
+  for (let i = 0; i < 6; i++) if (!(await paso(id))) break;
+  return obtenerSolicitud(env, id);
+}
+
+async function finalizar(env: Env, s: Solicitud, xml: string, numeroAut: string, fechaAut: string): Promise<boolean> {
+  await guardarXmlAutorizado(env, s, xml);
   await cambiarEstado(env, s.id, "AUTORIZADA", null, { numero_autorizacion: numeroAut, fecha_autorizacion: fechaAut });
   await auditar(env, "sistema", "autorizada", s.id, { numeroAutorizacion: numeroAut, fechaAutorizacion: fechaAut });
-  return obtenerSolicitud(env, s.id);
+  return true; // queda el RIDE, en otra invocación
 }
 
 /** Tarea periódica: continúa solicitudes aprobadas que quedaron a medias. */
 export async function procesarPendientes(env: Env) {
   const r = await env.DB.prepare(
+    // Solo estados en curso (índice por estado): no recorre las facturas ya autorizadas, para cuidar la cuota
+    // diaria de lecturas de D1. Un RIDE que faltara se genera al abrirlo.
     `SELECT id FROM solicitudes WHERE estado IN ('APROBADA','FIRMADA','ENVIADA','RECIBIDA','INCIERTO')
      AND (proximo_intento IS NULL OR proximo_intento < ?) ORDER BY creado_en LIMIT 10`,
   ).bind(ahoraIso()).all<{ id: string }>();
