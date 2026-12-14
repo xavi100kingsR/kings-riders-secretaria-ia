@@ -13,14 +13,15 @@ export interface MensajeSri {
   tipo: string;
 }
 
-export type ResultadoRecepcion =
+/** `respuesta`: SOAP original devuelto por el SRI, sin modificar (evidencia). */
+export type ResultadoRecepcion = { respuesta: string } & (
   | { estado: "RECIBIDA"; mensajes: MensajeSri[] }
-  | { estado: "DEVUELTA"; mensajes: MensajeSri[]; claveYaRegistrada: boolean; enProcesamiento: boolean };
+  | { estado: "DEVUELTA"; mensajes: MensajeSri[]; claveYaRegistrada: boolean; enProcesamiento: boolean });
 
-export type ResultadoAutorizacion =
+export type ResultadoAutorizacion = { respuesta: string } & (
   | { estado: "AUTORIZADO"; numeroAutorizacion: string; fechaAutorizacion: string; ambiente: string; comprobante: string; xmlAutorizado: string; mensajes: MensajeSri[] }
   | { estado: "NO AUTORIZADO"; fechaAutorizacion?: string; mensajes: MensajeSri[] }
-  | { estado: "EN PROCESAMIENTO" | "SIN RESPUESTA"; mensajes: MensajeSri[] };
+  | { estado: "EN PROCESAMIENTO" | "SIN RESPUESTA"; mensajes: MensajeSri[] });
 
 /** Error de red o respuesta ilegible: el estado del comprobante queda INCIERTO y se debe consultar antes de reenviar. */
 export class ErrorConexionSri extends Error {}
@@ -97,13 +98,14 @@ export async function enviarComprobante(xmlFirmado: string, o: OpcionesSri = {})
   const resp = await soap(`${base}/RecepcionComprobantesOffline`, cuerpo, o.fetcher ?? fetch, o.timeoutMs ?? 20000);
   const estado = etiqueta(resp, "estado");
   const msgs = mensajes(resp);
-  if (estado === "RECIBIDA") return { estado, mensajes: msgs };
+  if (estado === "RECIBIDA") return { estado, mensajes: msgs, respuesta: resp };
   if (estado === "DEVUELTA") {
     return {
       estado,
       mensajes: msgs,
       claveYaRegistrada: msgs.some((m) => m.identificador === "43"),
       enProcesamiento: msgs.some((m) => m.identificador === "70"),
+      respuesta: resp,
     };
   }
   throw new ErrorConexionSri("Respuesta de recepción ilegible.");
@@ -118,7 +120,7 @@ export async function consultarAutorizacion(claveAcceso: string, o: OpcionesSri 
   const resp = await soap(`${base}/AutorizacionComprobantesOffline`, cuerpo, o.fetcher ?? fetch, o.timeoutMs ?? 20000);
   if (!resp.includes("RespuestaAutorizacionComprobante")) throw new ErrorConexionSri("Respuesta de autorización ilegible.");
   const autorizaciones = etiquetas(resp, "autorizacion");
-  if (!autorizaciones.length) return { estado: "SIN RESPUESTA", mensajes: [] };
+  if (!autorizaciones.length) return { estado: "SIN RESPUESTA", mensajes: [], respuesta: resp };
   // Si hay varias, prevalece una AUTORIZADO.
   const a = autorizaciones.find((x) => etiqueta(x, "estado") === "AUTORIZADO") ?? autorizaciones[0];
   const estado = etiqueta(a, "estado") ?? "";
@@ -134,13 +136,13 @@ export async function consultarAutorizacion(claveAcceso: string, o: OpcionesSri 
       `<?xml version="1.0" encoding="UTF-8"?><autorizacion><estado>AUTORIZADO</estado>` +
       `<numeroAutorizacion>${numeroAutorizacion}</numeroAutorizacion><fechaAutorizacion>${fechaAutorizacion}</fechaAutorizacion>` +
       `<ambiente>${ambiente}</ambiente><comprobante><![CDATA[${comprobante}]]></comprobante><mensajes></mensajes></autorizacion>`;
-    return { estado, numeroAutorizacion, fechaAutorizacion, ambiente, comprobante, xmlAutorizado, mensajes: msgs };
+    return { estado, numeroAutorizacion, fechaAutorizacion, ambiente, comprobante, xmlAutorizado, mensajes: msgs, respuesta: resp };
   }
-  if (estado === "NO AUTORIZADO") return { estado, fechaAutorizacion: etiqueta(a, "fechaAutorizacion"), mensajes: msgs };
+  if (estado === "NO AUTORIZADO") return { estado, fechaAutorizacion: etiqueta(a, "fechaAutorizacion"), mensajes: msgs, respuesta: resp };
   if (estado === "RECHAZADA") {
     // Observado en celcer: la CONSULTA (no el comprobante) fue rechazada, p. ej. código 80 por clave mal formada.
     // No dice nada del comprobante: se registra como error y no como "en procesamiento".
     throw new Error(`El SRI rechazó la consulta de autorización: ${msgs.map((m) => `${m.identificador} ${m.mensaje} ${m.informacionAdicional ?? ""}`.trim()).join("; ")}`);
   }
-  return { estado: "EN PROCESAMIENTO", mensajes: msgs };
+  return { estado: "EN PROCESAMIENTO", mensajes: msgs, respuesta: resp };
 }

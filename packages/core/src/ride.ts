@@ -49,10 +49,9 @@ export function generarRideSync(d: DatosRide): Uint8Array {
   // Encabezado de marca
   pdf.rect(0, 772, pdf.ancho, 70, { relleno: NEGRO });
   pdf.rect(0, 768, pdf.ancho, 4, { relleno: AMARILLO });
-  pdf.poligono([[M, 794], [M - 2, 814], [M + 8, 806], [M + 15, 818], [M + 22, 806], [M + 32, 814], [M + 30, 794]], AMARILLO);
-  pdf.rect(M - 1, 788, 32, 3.5, { relleno: AMARILLO });
-  pdf.texto(d.emisor.nombreComercial, M + 42, 804, 16, { negrita: true, color: BLANCO });
-  pdf.texto("FACTURA ELECTRÓNICA", M + 42, 789, 8.5, { negrita: true, color: AMARILLO });
+  // Sin logotipo (pedido de Xavier, 14/12/2026): solo el nombre comercial.
+  pdf.texto(d.emisor.nombreComercial, M, 804, 16, { negrita: true, color: BLANCO });
+  pdf.texto("FACTURA ELECTRÓNICA", M, 789, 8.5, { negrita: true, color: AMARILLO });
   pdf.texto("FACTURA", pdf.ancho - M, 806, 18, { negrita: true, color: AMARILLO, alinear: "der" });
   pdf.texto(`No. ${d.numero}`, pdf.ancho - M, 789, 11, { negrita: true, color: BLANCO, alinear: "der" });
 
@@ -209,7 +208,7 @@ export function generarRideSync(d: DatosRide): Uint8Array {
   // Pie
   pdf.linea(M, 46, M + W, 46, LINEA);
   pdf.texto("Documento generado a partir del comprobante electrónico autorizado por el SRI. Verifique su validez en www.sri.gob.ec con la clave de acceso.", M, 34, 6.8, { color: GRIS });
-  pdf.texto(`${d.emisor.nombreComercial} · Secretaría IA`, M + W, 22, 6.8, { color: GRIS, alinear: "der" });
+  pdf.texto(d.emisor.nombreComercial, M + W, 22, 6.8, { color: GRIS, alinear: "der" });
 
   return pdf.guardar({ titulo: `Factura ${d.numero}`, autor: d.emisor.nombreComercial });
 }

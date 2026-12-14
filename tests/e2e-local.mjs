@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { writeFileSync, mkdtempSync, mkdirSync, readFileSync } from "node:fs";
+import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -122,6 +122,11 @@ try {
 } catch (e) { ok(false, "firma producida en workerd inválida: " + e.stderr); }
 ok(comprobante.includes("<ptoEmi>101</ptoEmi>") && comprobante.includes("<precioUnitario>50.00</precioUnitario>") && comprobante.includes('nombre="Enseñanza y clases de ciclismo"'), "XML con los parámetros aprobados");
 ok(JSON.parse(await tool("historial_cliente", { identificacion: cedula })).length === 1, "historial del cliente actualizado");
+const evid = await (await fetch(`${APR}/solicitud/${p2.id}/sri`)).text();
+ok(evid.includes("AUTORIZADO") && evid.includes("SÍ, idéntico"), "evidencia: consulta directa al SRI confirma AUTORIZADO y el mismo XML firmado");
+ok(evid.includes("Recepción: RECIBIDA") && evid.includes("Autorización: AUTORIZADO"), "evidencia: respuestas SOAP originales guardadas");
+const idResp = /\/sri\/(\d+)"/.exec(evid)?.[1];
+ok(!!idResp && (await (await fetch(`${APR}/solicitud/${p2.id}/sri/${idResp}`)).text()).includes("soap:Envelope"), "evidencia: respuesta original del SRI descargable");
 
 // ---- 4. Duplicados ----
 const p3 = await prep({ precio_unitario: "50", descripcion_adicional: "Diciembre 2026 – noviembre 2027" });
@@ -189,7 +194,7 @@ const salida2 = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "lotes2
 const res2 = JSON.parse(salida2.slice(0, salida2.lastIndexOf("}") + 1));
 ok(res2.lotes === ids2.length && res2.filas.solicitudes === 5 && res2.filas.auditoria > filas.auditoria, `restauración de todos los lotes (${res2.lotes} lotes, ${JSON.stringify(res2.filas)})`);
 try {
-  const migraciones = ["0001_inicial.sql", "0002_respaldo_incremental.sql", "0003_lotes.sql"].map((f) => execFileSync("cat", [`workers/aprobacion/migrations/${f}`])).join("\n");
+  const migraciones = readdirSync("workers/aprobacion/migrations").filter((f) => f.endsWith(".sql")).sort().map((f) => readFileSync(`workers/aprobacion/migrations/${f}`, "utf8")).join("\n");
   execFileSync("sqlite3", [join(dir, "r.db")], { input: migraciones + "\n" + execFileSync("cat", [join(dir, "r.sql")]) });
   const n = execFileSync("sqlite3", [join(dir, "r.db"), "SELECT count(*) FROM historial_facturas"], { encoding: "utf8" }).trim();
   ok(n === "3", "el respaldo se reconstruye en una base SQLite independiente (migración fuera de Cloudflare)");
@@ -320,7 +325,7 @@ await descargarLotes(join(dir, "lotes3"));
 const s3 = execFileSync("node", ["scripts/restaurar.mjs", join(dir, "lotes3"), "--sql", join(dir, "r3.sql")], { env: RC, encoding: "utf8" });
 const f3 = JSON.parse(s3.slice(0, s3.lastIndexOf("}") + 1)).filas;
 try {
-  const migraciones = ["0001_inicial.sql", "0002_respaldo_incremental.sql", "0003_lotes.sql"].map((f) => readFileSync(`workers/aprobacion/migrations/${f}`, "utf8")).join("\n");
+  const migraciones = readdirSync("workers/aprobacion/migrations").filter((f) => f.endsWith(".sql")).sort().map((f) => readFileSync(`workers/aprobacion/migrations/${f}`, "utf8")).join("\n");
   writeFileSync(join(dir, "r3-todo.sql"), migraciones + "\n" + readFileSync(join(dir, "r3.sql"), "utf8"));
   execFileSync("sqlite3", [join(dir, "r3.db"), `.read ${join(dir, "r3-todo.sql")}`], { maxBuffer: 1 << 26 });
   const n = execFileSync("sqlite3", [join(dir, "r3.db"), `SELECT count(*) FROM historial_facturas; SELECT estado FROM lotes WHERE id='${loteId}';`], { encoding: "utf8" }).trim().split("\n");
@@ -330,14 +335,17 @@ try {
 // ---- Datos del emisor: solo desde el panel protegido (nunca GitHub ni chat) ----
 const pe = await (await fetch(`${APR}/configuracion/emisor`)).text();
 ok(pe.includes("FICTICIO") && pe.includes('name="ruc"'), "el panel muestra el emisor ficticio y el formulario del emisor");
-const formEmisor = (extra) => new URLSearchParams({ ruc: "0999999999001", razonSocial: "Emisor Ficticio de Pruebas", nombreComercial: "BMX KINGS RIDERS ECUADOR", dirMatriz: "Dirección ficticia", dirEstablecimiento: "Dirección ficticia", estab: "001", ptoEmi: "101", obligadoContabilidad: "NO", ...extra });
+const formEmisor = (extra) => new URLSearchParams({ ruc: "0999999999001", razonSocial: "Emisor Ficticio de Pruebas", nombreComercial: "BMX KINGS RIDERS ECUADOR", dirMatriz: "Dirección ficticia", dirEstablecimiento: "Dirección ficticia", estab: "001", ptoEmi: "101", obligadoContabilidad: "NO", regimen: "RIMPE_NEGOCIO_POPULAR", ...extra });
 const enviarEmisor = async (extra) => (await fetch(`${APR}/configuracion/emisor`, { method: "POST", headers: { Origin: APR, "Content-Type": "application/x-www-form-urlencoded" }, body: formEmisor(extra) })).text();
 ok((await enviarEmisor({})).includes("Marca la confirmación"), "exige confirmar los datos del emisor");
+ok((await enviarEmisor({ confirmo: "si", regimen: "" })).includes("régimen"), "exige elegir el régimen tributario");
+ok((await enviarEmisor({ confirmo: "si", regimen: "RIMPE - NEGOCIO POPULAR" })).includes("régimen"), "rechaza un régimen que no está en la lista");
 ok((await enviarEmisor({ confirmo: "si", ptoEmi: "100" })).includes("Facturador SRI"), "rechaza el punto de emisión 100");
 ok((await enviarEmisor({ confirmo: "si", ruc: "0999999999002" })).includes("RUC"), "rechaza un RUC inválido");
 ok((await fetch(`${APR}/configuracion/emisor`, { method: "POST", headers: { Origin: "https://evil.example", "Content-Type": "application/x-www-form-urlencoded" }, body: formEmisor({ confirmo: "si" }) })).status === 403, "anti-CSRF en los datos del emisor");
 const rEmisor = await enviarEmisor({ confirmo: "si" });
 ok(rEmisor.includes("Datos del emisor guardados") || rEmisor.includes("pendientes o en proceso"), `guardar emisor: ${rEmisor.includes("guardados") ? "guardado" : "bloqueado mientras hay facturas pendientes"}`);
+if (rEmisor.includes("guardados")) ok(rEmisor.includes("CONTRIBUYENTE NEGOCIO POPULAR - RÉGIMEN RIMPE"), "el panel muestra la leyenda RIMPE que irá en el XML y el RIDE");
 
 console.log(fallos ? `\n${fallos} verificación(es) fallaron` : "\nTodas las verificaciones pasaron");
 process.exit(fallos ? 1 : 0);

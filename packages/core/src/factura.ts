@@ -45,10 +45,32 @@ export interface Emisor {
   ptoEmi: string; // propuesto 101 (pendiente de validación tributaria); nunca 100
   obligadoContabilidad: "SI" | "NO";
   contribuyenteEspecial?: string;
-  contribuyenteRimpe?: string; // p. ej. "CONTRIBUYENTE RÉGIMEN RIMPE"
+  /** Leyenda exacta del campo infoTributaria/contribuyenteRimpe (ver LEYENDAS_RIMPE). Vacío = régimen general. */
+  contribuyenteRimpe?: LeyendaRimpe;
+  /** Régimen elegido por Xavier en el panel; determina la leyenda RIMPE. */
+  regimen?: Regimen;
   agenteRetencion?: string;
   /** Anexo 26 (v2.34). Solo si el responsable tributario confirma que aplica. */
   rucProveedorSistema?: string;
+}
+
+/** Únicos valores que admite el esquema del SRI en infoTributaria/contribuyenteRimpe. */
+export const LEYENDAS_RIMPE = {
+  EMPRENDEDOR: "CONTRIBUYENTE RÉGIMEN RIMPE",
+  NEGOCIO_POPULAR: "CONTRIBUYENTE NEGOCIO POPULAR - RÉGIMEN RIMPE",
+} as const;
+export type LeyendaRimpe = (typeof LEYENDAS_RIMPE)[keyof typeof LEYENDAS_RIMPE];
+export const REGIMENES = {
+  GENERAL: "Régimen general (sin leyenda)",
+  RIMPE_EMPRENDEDOR: "RIMPE - Emprendedor",
+  RIMPE_NEGOCIO_POPULAR: "RIMPE - Negocio popular",
+} as const;
+export type Regimen = keyof typeof REGIMENES;
+export function leyendaDeRegimen(r: Regimen): LeyendaRimpe | undefined {
+  return r === "RIMPE_EMPRENDEDOR" ? LEYENDAS_RIMPE.EMPRENDEDOR : r === "RIMPE_NEGOCIO_POPULAR" ? LEYENDAS_RIMPE.NEGOCIO_POPULAR : undefined;
+}
+export function leyendaRimpeValida(v: unknown): v is LeyendaRimpe {
+  return Object.values(LEYENDAS_RIMPE).includes(v as LeyendaRimpe);
 }
 
 export interface Comprador {
@@ -139,6 +161,12 @@ export function verificarEmisor(emisor: Emisor): void {
   }
   if (!/^\d{13}$/.test(emisor.ruc)) throw new Error("RUC del emisor inválido.");
   if (!/^\d{3}$/.test(emisor.estab) || !/^\d{3}$/.test(emisor.ptoEmi)) throw new Error("Serie inválida.");
+  if (emisor.contribuyenteRimpe && !leyendaRimpeValida(emisor.contribuyenteRimpe)) {
+    throw new Error(`Leyenda RIMPE no válida: debe ser exactamente "${Object.values(LEYENDAS_RIMPE).join('" o "')}".`);
+  }
+  if (emisor.regimen && (emisor.contribuyenteRimpe ?? undefined) !== leyendaDeRegimen(emisor.regimen)) {
+    throw new Error("La leyenda RIMPE no corresponde al régimen elegido.");
+  }
 }
 
 /** Genera el XML sin firmar. Devuelve XML canónico (sin declaración) y la clave de acceso. */

@@ -5,7 +5,7 @@
  */
 import {
   construirFacturaXml, firmarComprobante, enviarComprobante, consultarAutorizacion, generarRide, numeroFactura, claveDeFactura,
-  ErrorConexionSri, PRODUCCION_HABILITADA, type DatosFactura,
+  ErrorConexionSri, PRODUCCION_HABILITADA, AMBIENTE, type ResultadoAutorizacion, type DatosFactura,
 } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { auditar, emisorDe, obtenerSolicitud, type Solicitud } from "./datos";
@@ -56,17 +56,19 @@ async function asignarNumeracion(env: Env, s: Solicitud): Promise<Solicitud> {
   const emisor = await emisorDe(env);
   const serie = `${emisor.estab}-${emisor.ptoEmi}`;
   const codigo = String(crypto.getRandomValues(new Uint32Array(1))[0] % 100_000_000).padStart(8, "0");
-  await env.DB.prepare("INSERT OR IGNORE INTO secuenciales (serie, siguiente) VALUES (?, 1)").bind(serie).run();
+  // Numeración independiente por ambiente: el contador de PRUEBAS nunca consume números de PRODUCCIÓN.
+  if (s.ambiente !== AMBIENTE) throw new Error(`La solicitud es del ambiente ${s.ambiente} y el sistema está en el ambiente ${AMBIENTE}.`);
+  await env.DB.prepare("INSERT OR IGNORE INTO secuenciales (ambiente, serie, siguiente) VALUES (?, ?, 1)").bind(AMBIENTE, serie).run();
   // Transacción: incrementa el contador y lo asigna a la solicitud, o no hace nada.
   await env.DB.batch([
     env.DB.prepare(
-      `UPDATE secuenciales SET siguiente = siguiente + 1 WHERE serie = ?1
+      `UPDATE secuenciales SET siguiente = siguiente + 1 WHERE ambiente = ?3 AND serie = ?1
        AND EXISTS (SELECT 1 FROM solicitudes WHERE id = ?2 AND secuencial IS NULL AND estado = 'APROBADA')`,
-    ).bind(serie, s.id),
+    ).bind(serie, s.id, AMBIENTE),
     env.DB.prepare(
-      `UPDATE solicitudes SET serie = ?1, secuencial = (SELECT siguiente - 1 FROM secuenciales WHERE serie = ?1), codigo_numerico = ?3, actualizado_en = ?4
+      `UPDATE solicitudes SET serie = ?1, secuencial = (SELECT siguiente - 1 FROM secuenciales WHERE ambiente = ?5 AND serie = ?1), codigo_numerico = ?3, actualizado_en = ?4
        WHERE id = ?2 AND secuencial IS NULL AND estado = 'APROBADA'`,
-    ).bind(serie, s.id, codigo, ahoraIso()),
+    ).bind(serie, s.id, codigo, ahoraIso(), AMBIENTE),
   ]);
   const n = (await obtenerSolicitud(env, s.id))!;
   if (n.secuencial === null) throw new Error("No se pudo asignar el secuencial.");
@@ -90,7 +92,7 @@ async function firmar(env: Env, s: Solicitud): Promise<Solicitud> {
   return (await obtenerSolicitud(env, s.id))!;
 }
 
-function opcionesSri(env: Env) {
+export function opcionesSri(env: Env) {
   return env.ENTORNO === "local" && env.SRI_URL_LOCAL ? { baseUrl: env.SRI_URL_LOCAL, entorno: "local" } : {};
 }
 
@@ -107,6 +109,14 @@ async function rutaDocumento(env: Env, s: Solicitud): Promise<string> {
   return `${aaaa}/${mm}/${s.identificacion}/${numeroFactura(await emisorDe(env), s.secuencial!)}`;
 }
 
+/** Guarda la respuesta SOAP original del SRI (evidencia inmutable). Nunca impide continuar. */
+async function registrarRespuesta(env: Env, clave: string, operacion: "recepcion" | "autorizacion", estado: string, respuesta: string) {
+  try {
+    await env.DB.prepare("INSERT INTO respuestas_sri (clave_acceso, ambiente, operacion, estado, respuesta, sha256, en) VALUES (?,?,?,?,?,?,?)")
+      .bind(clave, AMBIENTE, operacion, estado, respuesta, await sha256Hex(new TextEncoder().encode(respuesta)), ahoraIso()).run();
+  } catch { /* la evidencia es adicional: un fallo aquí no detiene la factura */ }
+}
+
 async function guardarXmlAutorizado(env: Env, s: Solicitud, xmlAutorizado: string) {
   const xmlBytes = new TextEncoder().encode(xmlAutorizado);
   await env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
@@ -120,7 +130,7 @@ export async function guardarRide(env: Env, s: Solicitud): Promise<Uint8Array> {
   const datos = JSON.parse(s.datos_json) as DatosFactura;
   const pdf = await generarRide({
     emisor, factura: datos, numero: numeroFactura(emisor, s.secuencial!), claveAcceso: s.clave_acceso!,
-    numeroAutorizacion: s.numero_autorizacion, fechaAutorizacion: s.fecha_autorizacion ?? "", ambiente: "PRUEBAS",
+    numeroAutorizacion: s.numero_autorizacion, fechaAutorizacion: s.fecha_autorizacion ?? "", ambiente: AMBIENTE === "1" ? "PRUEBAS" : "PRODUCCIÓN",
   });
   await env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
     .bind(s.clave_acceso, "pdf", `${await rutaDocumento(env, s)}.pdf`, pdf, await sha256Hex(pdf), ahoraIso()).run();
@@ -156,7 +166,8 @@ export async function pasoEmision(env: Env, id: string): Promise<boolean> {
     // Si hubo un intento previo, primero se consulta: jamás se reenvía a ciegas.
     if (s.estado !== "FIRMADA" || s.intentos > 0) {
       const a = await consultarAutorizacion(s.clave_acceso!, sri);
-      if (a.estado === "AUTORIZADO") return await finalizar(env, s, a.xmlAutorizado, a.numeroAutorizacion, a.fechaAutorizacion);
+      await registrarRespuesta(env, s.clave_acceso!, "autorizacion", a.estado, a.respuesta);
+      if (a.estado === "AUTORIZADO") return await finalizar(env, s, a);
       if (a.estado === "NO AUTORIZADO") {
         await cambiarEstado(env, id, "NO_AUTORIZADA", JSON.stringify(a.mensajes));
         await auditar(env, "sistema", "no_autorizada", id, a.mensajes);
@@ -171,6 +182,7 @@ export async function pasoEmision(env: Env, id: string): Promise<boolean> {
 
     await cambiarEstado(env, id, "ENVIADA");
     const r = await enviarComprobante(s.xml_firmado!, sri);
+    await registrarRespuesta(env, s.clave_acceso!, "recepcion", r.estado, r.respuesta);
     if (r.estado === "DEVUELTA" && !r.claveYaRegistrada && !r.enProcesamiento) {
       await cambiarEstado(env, id, "DEVUELTA", JSON.stringify(r.mensajes));
       await auditar(env, "sistema", "devuelta", id, r.mensajes);
@@ -181,7 +193,8 @@ export async function pasoEmision(env: Env, id: string): Promise<boolean> {
 
     await new Promise((res) => setTimeout(res, 2500));
     const a = await consultarAutorizacion(s.clave_acceso!, sri);
-    if (a.estado === "AUTORIZADO") return await finalizar(env, s, a.xmlAutorizado, a.numeroAutorizacion, a.fechaAutorizacion);
+    await registrarRespuesta(env, s.clave_acceso!, "autorizacion", a.estado, a.respuesta);
+    if (a.estado === "AUTORIZADO") return await finalizar(env, s, a);
     if (a.estado === "NO AUTORIZADO") {
       await cambiarEstado(env, id, "NO_AUTORIZADA", JSON.stringify(a.mensajes));
       await auditar(env, "sistema", "no_autorizada", id, a.mensajes);
@@ -220,10 +233,16 @@ export async function procesar(env: Env, id: string, paso: (id: string) => Promi
   return obtenerSolicitud(env, id);
 }
 
-async function finalizar(env: Env, s: Solicitud, xml: string, numeroAut: string, fechaAut: string): Promise<boolean> {
-  await guardarXmlAutorizado(env, s, xml);
-  await cambiarEstado(env, s.id, "AUTORIZADA", null, { numero_autorizacion: numeroAut, fecha_autorizacion: fechaAut });
-  await auditar(env, "sistema", "autorizada", s.id, { numeroAutorizacion: numeroAut, fechaAutorizacion: fechaAut });
+async function finalizar(env: Env, s: Solicitud, a: Extract<ResultadoAutorizacion, { estado: "AUTORIZADO" }>): Promise<boolean> {
+  // Verificaciones de evidencia: lo que el SRI autorizó es exactamente lo que se firmó, en el ambiente esperado.
+  const mismoComprobante = !!s.xml_firmado && a.comprobante.trim() === s.xml_firmado.trim();
+  const ambienteEsperado = AMBIENTE === "1" ? "PRUEBAS" : "PRODUCCIÓN";
+  await guardarXmlAutorizado(env, s, a.xmlAutorizado);
+  await cambiarEstado(env, s.id, "AUTORIZADA", null, { numero_autorizacion: a.numeroAutorizacion, fecha_autorizacion: a.fechaAutorizacion });
+  await auditar(env, "sistema", "autorizada", s.id, {
+    numeroAutorizacion: a.numeroAutorizacion, fechaAutorizacion: a.fechaAutorizacion, ambienteSri: a.ambiente,
+    comprobanteIdenticoAlFirmado: mismoComprobante, ambienteCorrecto: a.ambiente.toUpperCase().startsWith(ambienteEsperado.slice(0, 6)),
+  });
   return true; // queda el RIDE, en otra invocación
 }
 
