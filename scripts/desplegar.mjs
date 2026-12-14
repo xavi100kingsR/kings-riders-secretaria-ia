@@ -51,6 +51,10 @@ function guardarInforme(ok) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, texto);
 }
 
+// Cualquier error inesperado también queda en el informe (el issue "Estado del despliegue").
+process.on("unhandledRejection", (e) => fallar(`Error inesperado: ${e?.message ?? e}`));
+process.on("uncaughtException", (e) => fallar(`Error inesperado: ${e?.message ?? e}`));
+
 const TOKEN = process.env.CLOUDFLARE_API_TOKEN;
 if (process.argv.includes("--verificar-token")) await verificarToken();
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
