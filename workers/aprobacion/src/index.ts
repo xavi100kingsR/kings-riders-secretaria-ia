@@ -258,8 +258,10 @@ ${mensaje ? `<div class="banda pendiente">${e(mensaje)}</div>` : ""}
 <div class="tarjeta">${filas({ "Estado": f.cargada ? `Cargada (${f.titular})` : "No cargada", "Válida hasta": f.validoHasta ? horaLegible(f.validoHasta) : "—" })}</div>
 ${habilitada ? `<form id="form-firma" class="tarjeta">
 <h2>Cargar archivo .p12</h2><p class="nota">El archivo y la contraseña se abren en este iPad o iPhone y no se envían: solo se envía la firma ya abierta, que se guarda cifrada y no se puede volver a leer ni descargar.</p>
-<input type="file" name="p12" accept=".p12,.pfx,application/x-pkcs12" required><br><br>
-<input type="password" name="clave" autocomplete="off" placeholder="Contraseña de la firma" required>
+<label for="p12" class="nota"><strong>1.</strong> Toca el campo y elige tu archivo .p12 en «Archivos» (iCloud Drive, En mi iPad/iPhone o la app de correo donde lo guardaste).</label>
+<input type="file" id="p12" name="p12" required><br><br>
+<label for="clave" class="nota"><strong>2.</strong> Escribe la contraseña de la firma.</label>
+<input type="password" id="clave" name="clave" autocomplete="off" placeholder="Contraseña de la firma" required>
 <button class="btn btn-aprobar">Cargar firma</button></form>
 <p id="estado-firma" class="nota" role="status"></p>
 <script nonce="${nonce}" src="/firma/cliente.js"></script>`

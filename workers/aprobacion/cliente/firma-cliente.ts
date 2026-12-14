@@ -20,6 +20,11 @@ form?.addEventListener("submit", async (ev) => {
   const campoClave = form.elements.namedItem("clave") as HTMLInputElement;
   const boton = form.querySelector("button")!;
   if (!archivo || !campoClave.value) return;
+  // Sin atributo "accept" (iOS Safari no abre el selector con .p12): el tipo se comprueba aquí.
+  if (!/\.(p12|pfx)$/i.test(archivo.name) || archivo.size > 200_000) {
+    estado.textContent = "Elige el archivo de tu firma electrónica (.p12 o .pfx).";
+    return;
+  }
   boton.disabled = true;
   estado.textContent = "Abriendo la firma en este dispositivo…";
   let c: ReturnType<typeof abrirP12>;
