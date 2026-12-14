@@ -27,7 +27,7 @@ export default {
       if (recibidos.has(clave)) {
         return new Response(`<soap:Envelope><soap:Body><ns2:validarComprobanteResponse><RespuestaRecepcionComprobante><estado>DEVUELTA</estado><comprobantes><comprobante><claveAcceso>${clave}</claveAcceso><mensajes><mensaje><identificador>43</identificador><mensaje>CLAVE ACCESO REGISTRADA</mensaje><tipo>ERROR</tipo></mensaje></mensajes></comprobante></comprobantes></RespuestaRecepcionComprobante></ns2:validarComprobanteResponse></soap:Body></soap:Envelope>`);
       }
-      const valido = xml.includes("<ds:SignatureValue") && xml.includes("<ambiente>1</ambiente>");
+      const valido = xml.includes("<ds:SignatureValue") && /<ambiente>[12]<\/ambiente>/.test(xml);
       if (!valido) {
         return new Response(`<soap:Envelope><RespuestaRecepcionComprobante><estado>DEVUELTA</estado><comprobantes><comprobante><mensajes><mensaje><identificador>39</identificador><mensaje>FIRMA INVALIDA</mensaje><tipo>ERROR</tipo></mensaje></mensajes></comprobante></comprobantes></RespuestaRecepcionComprobante></soap:Envelope>`);
       }
@@ -43,7 +43,7 @@ export default {
       const clave = /<claveAccesoComprobante>(\d+)<\/claveAccesoComprobante>/.exec(cuerpo)?.[1] ?? "";
       const xml = recibidos.get(clave);
       if (!xml) return new Response(`<soap:Envelope><RespuestaAutorizacionComprobante><claveAccesoConsultada>${clave}</claveAccesoConsultada><numeroComprobantes>0</numeroComprobantes><autorizaciones></autorizaciones></RespuestaAutorizacionComprobante></soap:Envelope>`);
-      return new Response(`<soap:Envelope><soap:Body><ns2:autorizacionComprobanteResponse><RespuestaAutorizacionComprobante><claveAccesoConsultada>${clave}</claveAccesoConsultada><numeroComprobantes>1</numeroComprobantes><autorizaciones><autorizacion><estado>AUTORIZADO</estado><numeroAutorizacion>${clave}</numeroAutorizacion><fechaAutorizacion>2026-12-11T10:00:00-05:00</fechaAutorizacion><ambiente>PRUEBAS</ambiente><comprobante><![CDATA[${xml}]]></comprobante><mensajes/></autorizacion></autorizaciones></RespuestaAutorizacionComprobante></ns2:autorizacionComprobanteResponse></soap:Body></soap:Envelope>`);
+      return new Response(`<soap:Envelope><soap:Body><ns2:autorizacionComprobanteResponse><RespuestaAutorizacionComprobante><claveAccesoConsultada>${clave}</claveAccesoConsultada><numeroComprobantes>1</numeroComprobantes><autorizaciones><autorizacion><estado>AUTORIZADO</estado><numeroAutorizacion>${clave}</numeroAutorizacion><fechaAutorizacion>2026-12-11T10:00:00-05:00</fechaAutorizacion><ambiente>${xml.includes("<ambiente>2</ambiente>") ? "PRODUCCIÓN" : "PRUEBAS"}</ambiente><comprobante><![CDATA[${xml}]]></comprobante><mensajes/></autorizacion></autorizaciones></RespuestaAutorizacionComprobante></ns2:autorizacionComprobanteResponse></soap:Body></soap:Envelope>`);
     }
     return new Response("simulador SRI", { status: 404 });
   },

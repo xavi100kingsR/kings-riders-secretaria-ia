@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   modulo11, generarClaveAcceso, claveValida, cedulaValida, rucValido, detectarTipo,
   aCentavos, formato, construirFacturaXml, calcularTotales, validarDatos, abrirP12, firmarComprobante,
-  PRODUCCION_HABILITADA, AMBIENTE,
+  PRODUCCION_HABILITADA, AMBIENTE, verificarEmisor,
 } from "../packages/core/src";
 import { EMISOR_FICTICIO, FACTURA_FICTICIA, cedulaFicticia } from "./ficticios";
 
@@ -58,9 +58,12 @@ describe("montos", () => {
 });
 
 describe("factura", () => {
-  it("mantiene la producción deshabilitada", () => {
-    expect(PRODUCCION_HABILITADA).toBe(false);
-    expect(AMBIENTE).toBe("1");
+  it("producción habilitada solo en la serie 001-101", () => {
+    expect(PRODUCCION_HABILITADA).toBe(true);
+    expect(AMBIENTE).toBe("2");
+    expect(() => verificarEmisor({ ...EMISOR_FICTICIO, ptoEmi: "102" })).toThrow(/001-101/);
+    expect(() => verificarEmisor({ ...EMISOR_FICTICIO, estab: "002" })).toThrow(/001-101/);
+    expect(() => verificarEmisor(EMISOR_FICTICIO)).not.toThrow();
   });
   it("rechaza el punto de emisión 100", () => {
     expect(() => construirFacturaXml({ ...EMISOR_FICTICIO, ptoEmi: "100" }, FACTURA_FICTICIA, { secuencial: 1, codigoNumerico: "12345678" })).toThrow(/100/);
@@ -75,7 +78,7 @@ describe("factura", () => {
     const { xml, claveAcceso } = construirFacturaXml(EMISOR_FICTICIO, FACTURA_FICTICIA, { secuencial: 7, codigoNumerico: "12345678" });
     expect(claveValida(claveAcceso)).toBe(true);
     for (const frag of [
-      "<ambiente>1</ambiente>", "<estab>001</estab>", "<ptoEmi>101</ptoEmi>", "<secuencial>000000007</secuencial>",
+      `<ambiente>${AMBIENTE}</ambiente>`, "<estab>001</estab>", "<ptoEmi>101</ptoEmi>", "<secuencial>000000007</secuencial>",
       "<codigoPrincipal>0001</codigoPrincipal>", "<descripcion>ENSEÑANZA</descripcion>", "<cantidad>1.00</cantidad>",
       "<precioUnitario>50.00</precioUnitario>", "<codigoPorcentaje>0</codigoPorcentaje>", "<tarifa>0</tarifa>",
       "<propina>0.00</propina>", "<importeTotal>50.00</importeTotal>", "<formaPago>01</formaPago>",

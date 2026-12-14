@@ -1,5 +1,6 @@
 /** Interfaz privada de aprobación (iPhone/iPad). Identidad visual de Kings Riders Ecuador. */
 import { escaparHtml as e, horaLegible } from "./util";
+import { AMBIENTE } from "../../../packages/core/src/factura";
 
 export const COLORES = {
   fondo: "#0A0A0A",
@@ -87,7 +88,7 @@ textarea{min-height:96px}
 </style></head><body><div class="marco">
 <header>${CORONA}<div><div class="marca">KINGS RIDERS · ECUADOR</div><div class="sub">SECRETARÍA IA</div></div></header>
 ${cuerpo}
-<p class="nota pie">Ambiente de PRUEBAS del SRI · Producción deshabilitada<br>BMX KINGS RIDERS ECUADOR</p>
+<p class="nota pie">${AMBIENTE === "2" ? "Ambiente de PRODUCCIÓN del SRI · serie 001-101" : "Ambiente de PRUEBAS del SRI · Producción deshabilitada"}<br>BMX KINGS RIDERS ECUADOR</p>
 </div></body></html>`;
   return new Response(html, { headers: cabecerasSeguras(nonce) });
 }
@@ -175,7 +176,7 @@ export const NOMBRE_ESTADO: Record<string, { t: string; c: string }> = {
   INCIERTO: { t: "CONEXIÓN INTERRUMPIDA — CONSULTANDO AL SRI ANTES DE REINTENTAR", c: "pendiente" },
   DEVUELTA: { t: "DEVUELTA POR EL SRI — NO AUTORIZADA", c: "mal" },
   NO_AUTORIZADA: { t: "NO AUTORIZADA POR EL SRI", c: "mal" },
-  AUTORIZADA: { t: "AUTORIZADA POR EL SRI (AMBIENTE DE PRUEBAS)", c: "ok" },
+  AUTORIZADA: { t: "AUTORIZADA POR EL SRI", c: "ok" },
 };
 
 export interface ItemVistaLote {

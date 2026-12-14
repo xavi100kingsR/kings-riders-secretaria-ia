@@ -54,7 +54,9 @@ const sinToken = await fetch(`${MCP}/mcp`, { method: "POST", body: "{}" });
 ok(sinToken.status === 401, "el conector rechaza peticiones sin token");
 
 const estado = JSON.parse(await tool("estado_sistema"));
-ok(estado.ambiente === "PRUEBAS" && estado.produccionHabilitada === false && estado.serie === "001-101", "ambiente PRUEBAS, producción deshabilitada, serie 001-101");
+const PROD = estado.produccionHabilitada === true;
+const DIGITO_AMBIENTE = PROD ? "2" : "1";
+ok(estado.ambiente === (PROD ? "PRODUCCIÓN" : "PRUEBAS") && estado.serie === "001-101", `ambiente ${estado.ambiente} coherente, serie 001-101`);
 
 // Cédula ficticia con dígito verificador válido
 const cedula = (() => { const b = "010000000"; let s = 0; for (let i = 0; i < 9; i++) { let d = +b[i] * (i % 2 ? 1 : 2); if (d > 9) d -= 9; s += d; } return b + ((10 - (s % 10)) % 10); })();
@@ -107,7 +109,8 @@ ok((await post(p2.id, { token: p2.token, version: version2, decision: "aprobar" 
 let f2;
 for (let i = 0; i < 20; i++) { await esperar(1000); f2 = JSON.parse(await tool("consultar_factura", { solicitud_id: p2.id })); if (f2.estado === "AUTORIZADA") break; }
 ok(f2.estado === "AUTORIZADA" && f2.numero === "001-101-000000001", `factura autorizada por el simulador: ${f2.numero}`);
-ok(/^\d{49}$/.test(f2.claveAcceso) && f2.claveAcceso[23] === "1", "clave de acceso de 49 dígitos, ambiente pruebas");
+ok(/^\d{49}$/.test(f2.claveAcceso) && f2.claveAcceso[23] === DIGITO_AMBIENTE, `clave de acceso de 49 dígitos, dígito de ambiente ${DIGITO_AMBIENTE}`);
+ok(f2.ambiente === estado.ambiente, "la factura queda registrada en el ambiente activo");
 
 const pdf = await fetch(f2.documentos.pdf.replace("http://localhost:8787", APR));
 ok(pdf.headers.get("content-type") === "application/pdf" && (await pdf.arrayBuffer()).byteLength > 1000, "RIDE PDF disponible");
@@ -125,8 +128,10 @@ ok(JSON.parse(await tool("historial_cliente", { identificacion: cedula })).lengt
 // ---- Envío por correo (servidor SMTP de prueba local) ----
 const ADMIN = /^ADMIN_EMAIL=(.*)$/m.exec(readFileSync("workers/aprobacion/.dev.vars", "utf8"))[1].trim();
 const formPost = (ruta, campos) => fetch(`${APR}${ruta}`, { method: "POST", redirect: "manual", headers: { Origin: APR, "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(campos) });
-const bloqueado = await (await formPost(`/solicitud/${p2.id}/enviar`, { destinatario: "ficticio@example.com" })).text();
-ok(bloqueado.includes("PRUEBAS"), "en PRUEBAS no se envían facturas a clientes, solo a Xavier");
+if (!PROD) {
+  const bloqueado = await (await formPost(`/solicitud/${p2.id}/enviar`, { destinatario: "ficticio@example.com" })).text();
+  ok(bloqueado.includes("PRUEBAS"), "en PRUEBAS no se envían facturas a clientes, solo a Xavier");
+}
 const cfg = { remitente: "club.ficticio@example.com", nombre: "BMX KINGS RIDERS ECUADOR", clave: "abcd efgh ijkl mnop", automatico: "si" };
 ok((await (await formPost("/configuracion/correo", cfg)).text()).includes("guardada"), "configuración de correo guardada");
 const vistaCfg = await (await fetch(`${APR}/configuracion/correo`)).text();
@@ -137,7 +142,7 @@ let vistaEnv = await esperarEnvio(1);
 ok(vistaEnv.includes(">ENVIADO<"), "el correo con RIDE y XML se envió y quedó registrado");
 const emls = readdirSync("/tmp/kr/smtp").filter((f) => f.endsWith(".eml")).sort();
 const eml = readFileSync(join("/tmp/kr/smtp", emls[emls.length - 1]), "latin1");
-ok(eml.includes("Subject: [PRUEBAS - SIN VALIDEZ TRIBUTARIA] Factura 001-101-000000001") && eml.includes(`To: <${ADMIN}>`), "asunto con el número de factura y marca de pruebas");
+ok(eml.includes(`Subject: ${PROD ? "" : "[PRUEBAS - SIN VALIDEZ TRIBUTARIA] "}Factura 001-101-000000001`) && eml.includes(`To: <${ADMIN}>`), "asunto con el número de factura (marca de pruebas solo en PRUEBAS)");
 const adj = (nombre) => Buffer.from(new RegExp(`filename="${nombre}"\\r\\n\\r\\n([A-Za-z0-9+/=\\r\\n]+?)\\r\\n--`).exec(eml)[1].replace(/\r\n/g, ""), "base64");
 const pdfCorreo = adj("Factura-001-101-000000001.pdf");
 const pdfPanel = Buffer.from(await (await fetch(f2.documentos.pdf.replace("http://localhost:8787", APR))).arrayBuffer());

@@ -46,7 +46,7 @@ function entorno() {
   const db = new DatabaseSync(":memory:");
   const dir = join(__dirname, "..", "workers", "aprobacion", "migrations");
   for (const f of readdirSync(dir).sort()) db.exec(readFileSync(join(dir, f), "utf8"));
-  return { db, env: { DB: d1(db), EMISOR_JSON: JSON.stringify(EMISOR_FICTICIO), URL_PUBLICA: "https://aprobacion.ejemplo" } as never };
+  return { db, env: { DB: d1(db), ENTORNO: "local", EMISOR_JSON: JSON.stringify(EMISOR_FICTICIO), URL_PUBLICA: "https://aprobacion.ejemplo" } as never };
 }
 
 const ced = (n: number) => cedulaFicticia(`17${String(n).padStart(7, "0")}`);

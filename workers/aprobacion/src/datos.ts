@@ -32,7 +32,9 @@ export async function emisorDe(env: Env): Promise<Emisor> {
     const f = await env.DB.prepare("SELECT valor FROM configuracion WHERE clave = 'emisor'").first<{ valor: string }>().catch(() => null);
     cacheEmisor = { en: Date.now(), emisor: f ? (JSON.parse(f.valor) as Emisor) : null };
   }
-  const e = cacheEmisor.emisor ?? (env.EMISOR_JSON ? (JSON.parse(env.EMISOR_JSON) as Emisor) : null);
+  // En la nube y en producción solo vale el emisor que Xavier guardó en el panel; el ficticio de EMISOR_JSON
+  // solo se admite en pruebas o en el entorno local de desarrollo.
+  const e = cacheEmisor.emisor ?? ((AMBIENTE === "1" || env.ENTORNO === "local") && env.EMISOR_JSON ? (JSON.parse(env.EMISOR_JSON) as Emisor) : null);
   if (!e) throw new Error("Falta configurar los datos del emisor (panel → Datos del emisor).");
   verificarEmisor(e);
   return e;
@@ -302,7 +304,7 @@ export function previsualizacion(emisor: Emisor, d: DatosFactura) {
     "Descripción adicional": d.campoAdicionalValor,
     "Valor total": `$${formato(t.total)}`,
     "Guía de remisión": "(vacía)",
-    "Ambiente": "PRUEBAS (sin validez tributaria)",
+    "Ambiente": AMBIENTE === "2" ? "PRODUCCIÓN (factura con validez tributaria)" : "PRUEBAS (sin validez tributaria)",
   };
 }
 
