@@ -1,5 +1,5 @@
 /** Acceso a la base de datos: clientes, solicitudes y auditoría. */
-import {
+import { rucValido,
   calcularTotales, validarDatos, detectarTipo, normalizarIdentificacion, FORMAS_PAGO, CAMPO_ADICIONAL_ENSENANZA,
   aCentavos, formato, verificarEmisor, type DatosFactura, type Emisor, type FormaPago, type TipoIdentificacion,
 } from "../../../packages/core/src";
@@ -21,11 +21,44 @@ export interface Cliente {
 
 export const ESTADOS_ACTIVOS = ["PENDIENTE", "APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO", "AUTORIZADA"] as const;
 
-export function emisorDe(env: Env): Emisor {
-  if (!env.EMISOR_JSON) throw new Error("Falta configurar los datos del emisor (EMISOR_JSON).");
-  const e = JSON.parse(env.EMISOR_JSON) as Emisor;
+let cacheEmisor: { en: number; emisor: Emisor | null } | undefined;
+
+/**
+ * Datos del emisor. Fuente principal: la configuración que Xavier carga en el panel protegido (tabla
+ * `configuracion`, nunca en GitHub ni en el chat). Respaldo: el secreto EMISOR_JSON (emisor FICTICIO de pruebas).
+ */
+export async function emisorDe(env: Env): Promise<Emisor> {
+  if (!cacheEmisor || Date.now() - cacheEmisor.en > 30_000) {
+    const f = await env.DB.prepare("SELECT valor FROM configuracion WHERE clave = 'emisor'").first<{ valor: string }>().catch(() => null);
+    cacheEmisor = { en: Date.now(), emisor: f ? (JSON.parse(f.valor) as Emisor) : null };
+  }
+  const e = cacheEmisor.emisor ?? (env.EMISOR_JSON ? (JSON.parse(env.EMISOR_JSON) as Emisor) : null);
+  if (!e) throw new Error("Falta configurar los datos del emisor (panel → Datos del emisor).");
   verificarEmisor(e);
   return e;
+}
+
+/** ¿El emisor vigente es el configurado por Xavier (true) o el ficticio de pruebas (false)? */
+export async function emisorConfigurado(env: Env): Promise<boolean> {
+  return !!(await env.DB.prepare("SELECT 1 FROM configuracion WHERE clave = 'emisor'").first().catch(() => null));
+}
+
+/** Guarda los datos del emisor. Solo desde la interfaz autenticada de Xavier. */
+export async function guardarEmisor(env: Env, e: Emisor, actor: string) {
+  verificarEmisor(e);
+  if (!rucValido(e.ruc)) throw new Error("El RUC no es válido (revisa los 13 dígitos).");
+  // Cambiar el emisor con facturas pendientes haría que se emita algo distinto de lo que Xavier revisó.
+  const enCurso = await env.DB.prepare(
+    "SELECT count(*) AS n FROM solicitudes WHERE estado IN ('PENDIENTE','APROBADA','FIRMADA','ENVIADA','RECIBIDA','INCIERTO')",
+  ).first<{ n: number }>();
+  if (enCurso && enCurso.n > 0) throw new Error(`Hay ${enCurso.n} factura(s) pendientes o en proceso. Termínalas o cancélalas antes de cambiar los datos del emisor.`);
+  const anterior = await env.DB.prepare("SELECT valor FROM configuracion WHERE clave = 'emisor'").first<{ valor: string }>();
+  await env.DB.prepare(
+    `INSERT INTO configuracion (clave, valor, actualizado_en, actualizado_por) VALUES ('emisor', ?, ?, ?)
+     ON CONFLICT (clave) DO UPDATE SET valor = excluded.valor, actualizado_en = excluded.actualizado_en, actualizado_por = excluded.actualizado_por`,
+  ).bind(JSON.stringify(e), ahoraIso(), actor).run();
+  cacheEmisor = undefined;
+  await auditar(env, actor, "emisor_configurado", null, { anterior: anterior ? JSON.parse(anterior.valor) : null, nuevo: e });
 }
 
 export async function auditar(env: Env, actor: string, accion: string, solicitudId?: string | null, detalle?: unknown) {
@@ -184,7 +217,7 @@ export async function construirVersion(env: Env, emisor: Emisor, cliente: Client
 
 /** Crea la versión inmutable y un enlace de aprobación de un solo uso. No emite nada. */
 export async function prepararSolicitud(env: Env, p: PedidoFactura, actor: string) {
-  const emisor = emisorDe(env);
+  const emisor = await emisorDe(env);
   const cliente = await obtenerCliente(env, p.identificacion);
   if (!cliente) return { ok: false as const, errores: ["El cliente no está registrado. Regístralo primero con sus datos confirmados."] };
 

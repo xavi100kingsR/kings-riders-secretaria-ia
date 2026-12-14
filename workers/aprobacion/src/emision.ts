@@ -53,7 +53,7 @@ async function liberar(env: Env, id: string, enSegundos: number) {
 
 async function asignarNumeracion(env: Env, s: Solicitud): Promise<Solicitud> {
   if (s.secuencial !== null) return s;
-  const emisor = emisorDe(env);
+  const emisor = await emisorDe(env);
   const serie = `${emisor.estab}-${emisor.ptoEmi}`;
   const codigo = String(crypto.getRandomValues(new Uint32Array(1))[0] % 100_000_000).padStart(8, "0");
   await env.DB.prepare("INSERT OR IGNORE INTO secuenciales (serie, siguiente) VALUES (?, 1)").bind(serie).run();
@@ -79,7 +79,7 @@ async function asignarNumeracion(env: Env, s: Solicitud): Promise<Solicitud> {
 
 async function firmar(env: Env, s: Solicitud): Promise<Solicitud> {
   if (s.xml_firmado) return s;
-  const emisor = emisorDe(env);
+  const emisor = await emisorDe(env);
   const datos = JSON.parse(s.datos_json) as DatosFactura;
   const { xml, claveAcceso } = construirFacturaXml(emisor, datos, { secuencial: s.secuencial!, codigoNumerico: s.codigo_numerico! });
   if (claveAcceso !== s.clave_acceso) throw new Error("Clave de acceso inconsistente.");
@@ -101,29 +101,29 @@ async function cambiarEstado(env: Env, id: string, estado: string, error?: strin
   ).bind(estado, error ?? null, ahoraIso(), ...cols.map((c) => extra[c]), id).run();
 }
 
-function rutaDocumento(env: Env, s: Solicitud): string {
+async function rutaDocumento(env: Env, s: Solicitud): Promise<string> {
   const datos = JSON.parse(s.datos_json) as DatosFactura;
   const [, mm, aaaa] = datos.fechaEmision.split("/");
-  return `${aaaa}/${mm}/${s.identificacion}/${numeroFactura(emisorDe(env), s.secuencial!)}`;
+  return `${aaaa}/${mm}/${s.identificacion}/${numeroFactura(await emisorDe(env), s.secuencial!)}`;
 }
 
 async function guardarXmlAutorizado(env: Env, s: Solicitud, xmlAutorizado: string) {
   const xmlBytes = new TextEncoder().encode(xmlAutorizado);
   await env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
-    .bind(s.clave_acceso, "xml", `${rutaDocumento(env, s)}.xml`, xmlBytes, await sha256Hex(xmlBytes), ahoraIso()).run();
+    .bind(s.clave_acceso, "xml", `${await rutaDocumento(env, s)}.xml`, xmlBytes, await sha256Hex(xmlBytes), ahoraIso()).run();
 }
 
 /** Genera y guarda el RIDE. Se puede regenerar siempre a partir de la solicitud autorizada (p. ej. tras restaurar). */
 export async function guardarRide(env: Env, s: Solicitud): Promise<Uint8Array> {
   if (s.estado !== "AUTORIZADA" || !s.numero_autorizacion) throw new Error("La factura no está autorizada.");
-  const emisor = emisorDe(env);
+  const emisor = await emisorDe(env);
   const datos = JSON.parse(s.datos_json) as DatosFactura;
   const pdf = await generarRide({
     emisor, factura: datos, numero: numeroFactura(emisor, s.secuencial!), claveAcceso: s.clave_acceso!,
     numeroAutorizacion: s.numero_autorizacion, fechaAutorizacion: s.fecha_autorizacion ?? "", ambiente: "PRUEBAS",
   });
   await env.DB.prepare("INSERT OR IGNORE INTO documentos (clave_acceso, tipo, ruta, contenido, sha256, creado_en) VALUES (?,?,?,?,?,?)")
-    .bind(s.clave_acceso, "pdf", `${rutaDocumento(env, s)}.pdf`, pdf, await sha256Hex(pdf), ahoraIso()).run();
+    .bind(s.clave_acceso, "pdf", `${await rutaDocumento(env, s)}.pdf`, pdf, await sha256Hex(pdf), ahoraIso()).run();
   return pdf;
 }
 

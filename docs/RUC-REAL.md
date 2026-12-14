@@ -7,8 +7,10 @@ El SRI de pruebas revisa primero si el RUC existe. Con el RUC ficticio responde 
 y no llega a revisar la firma ni el formato. Con el RUC real se puede comprobar el resto, sin validez tributaria.
 
 ## Dónde se guarda
-- Solo en la variable `EMISOR_JSON` del servicio `kr-aprobacion`, en el panel de Cloudflare (cifrada en reposo).
-- Nunca en GitHub, ni en el chat, ni en el conector MCP.
+- Xavier lo escribe en el panel protegido por Cloudflare Access: **Panel → Datos del emisor** (`/configuracion/emisor`).
+- Queda en la base privada D1 de la cuenta independiente de Cloudflare; cada cambio queda en la auditoría.
+- Nunca en GitHub, ni en el chat, ni en el conector MCP. Claude no puede cambiarlo.
+- No se puede cambiar mientras haya facturas pendientes o en proceso; el punto 100 está prohibido.
 
 ## Qué se transmite al SRI (solo a celcer.sri.gob.ec, ambiente de pruebas)
 Un comprobante XML de prueba con:

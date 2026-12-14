@@ -5,11 +5,11 @@
  * - Expone a la secretaría (conector MCP) una API interna SIN funciones de aprobar, firmar o emitir.
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { consultarAutorizacion, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type FormaPago } from "../../../packages/core/src";
+import { consultarAutorizacion, crearZip, type EntradaZip, formato, FORMAS_PAGO, PRODUCCION_HABILITADA, SRI_PRUEBAS, numeroFactura, type DatosFactura, type Emisor, type FormaPago } from "../../../packages/core/src";
 import type { Env } from "./env";
 import { verificarAcceso } from "./auth";
 import {
-  auditar, buscarClientes, emisorDe, guardarCliente, historialCliente, listarSolicitudes, obtenerCliente, obtenerSolicitud,
+  auditar, buscarClientes, emisorConfigurado, emisorDe, guardarEmisor, guardarCliente, historialCliente, listarSolicitudes, obtenerCliente, obtenerSolicitud,
   posiblesDuplicados, prepararSolicitud, previsualizacion, type Cliente, type PedidoFactura,
 } from "./datos";
 import { decidir, guardarRide, pasoEmision, procesar, procesarPendientes, type Decision } from "./emision";
@@ -71,7 +71,7 @@ export class SecretariaAPI extends WorkerEntrypoint<Env> {
   async consultarSolicitud(id: string) {
     const s = await obtenerSolicitud(this.env, id);
     if (!s) return null;
-    const emisor = emisorDe(this.env);
+    const emisor = await emisorDe(this.env);
     const datos = JSON.parse(s.datos_json) as DatosFactura;
     const base = (this.env.URL_PUBLICA ?? "").replace(/\/$/, "");
     return {
@@ -115,7 +115,7 @@ export class SecretariaAPI extends WorkerEntrypoint<Env> {
     return posiblesDuplicados(this.env, identificacion, Number(e) * 100 + Number((c ?? "0").padEnd(2, "0").slice(0, 2)), descripcion);
   }
   async estadoSistema() {
-    const emisor = emisorDe(this.env);
+    const emisor = await emisorDe(this.env);
     return {
       ambiente: "PRUEBAS",
       produccionHabilitada: PRODUCCION_HABILITADA,
@@ -156,6 +156,7 @@ async function panel(env: Env, nonce: string): Promise<Response> {
 <a class="btn btn-sec" href="/lotes">Lotes de facturas</a>
 <a class="btn btn-sec" href="/clientes">Clientes e historial</a>
 <a class="btn btn-sec" href="/respaldos">Ver respaldos</a>
+<a class="btn btn-sec" href="/configuracion/emisor">Datos del emisor (RUC)</a>
 <a class="btn btn-sec" href="/diagnostico/sri">Diagnóstico de conexión con el SRI</a>
 <a class="btn btn-sec" href="/exportar">Exportar todos los datos (JSON)</a>`, nonce);
 }
@@ -163,7 +164,7 @@ async function panel(env: Env, nonce: string): Promise<Response> {
 async function vistaSolicitud(env: Env, id: string, nonce: string): Promise<Response> {
   const s = await obtenerSolicitud(env, id);
   if (!s) return new Response("No existe.", { status: 404 });
-  const emisor = emisorDe(env);
+  const emisor = await emisorDe(env);
   const datos = JSON.parse(s.datos_json) as DatosFactura;
   const est = NOMBRE_ESTADO[s.estado] ?? { t: s.estado, c: "info" };
   const enCurso = ["APROBADA", "FIRMADA", "ENVIADA", "RECIBIDA", "INCIERTO"].includes(s.estado);
@@ -215,6 +216,35 @@ async function documento(env: Env, clave: string, tipo: string): Promise<Respons
   });
 }
 
+async function vistaEmisor(env: Env, nonce: string, mensaje?: string, borrador?: Emisor): Promise<Response> {
+  const configurado = await emisorConfigurado(env);
+  let actual: Emisor | null = null;
+  try { actual = await emisorDe(env); } catch { /* sin emisor */ }
+  const d: Partial<Emisor> = borrador ?? (configurado && actual ? actual : { estab: "001", ptoEmi: "101", obligadoContabilidad: "NO", nombreComercial: "BMX KINGS RIDERS ECUADOR" });
+  const campo = (n: keyof Emisor, etiqueta: string, extra = "") =>
+    `<label class="nota">${e(etiqueta)}</label><input type="search" name="${n}" value="${e(String(d[n] ?? ""))}" autocomplete="off" ${extra}><br><br>`;
+  return pagina("Datos del emisor", `
+<div class="banda info">DATOS DEL EMISOR</div>
+${mensaje ? `<div class="banda pendiente">${e(mensaje)}</div>` : ""}
+<div class="tarjeta">${filas({ "Estado": configurado ? "Configurado por Xavier" : "Emisor FICTICIO de pruebas (aún no configurado)", "Ambiente": "PRUEBAS (producción bloqueada)" })}</div>
+<form method="post" class="tarjeta">
+<p class="nota">Estos datos van en cada factura enviada al SRI. Se guardan en la base privada de la secretaría, no en GitHub ni en el chat. Claude no puede cambiarlos.</p>
+${campo("ruc", "RUC (13 dígitos)", 'inputmode="numeric" maxlength="13" required')}
+${campo("razonSocial", "Razón social (como en el RUC)", "required")}
+${campo("nombreComercial", "Nombre comercial")}
+${campo("dirMatriz", "Dirección matriz", "required")}
+${campo("dirEstablecimiento", "Dirección del establecimiento", "required")}
+${campo("estab", "Establecimiento", 'inputmode="numeric" maxlength="3" required')}
+${campo("ptoEmi", "Punto de emisión (el 100 es del Facturador SRI y no se permite)", 'inputmode="numeric" maxlength="3" required')}
+<label class="nota">Obligado a llevar contabilidad</label><select name="obligadoContabilidad"><option value="NO"${d.obligadoContabilidad !== "SI" ? " selected" : ""}>NO</option><option value="SI"${d.obligadoContabilidad === "SI" ? " selected" : ""}>SI</option></select><br><br>
+${campo("contribuyenteRimpe", "Leyenda RIMPE (solo si aplica, p. ej. CONTRIBUYENTE RÉGIMEN RIMPE)")}
+${campo("contribuyenteEspecial", "Contribuyente especial: número de resolución (solo si aplica)")}
+${campo("agenteRetencion", "Agente de retención: número de resolución (solo si aplica)")}
+<label><input type="checkbox" name="confirmo" value="si"> Confirmo que estos datos son correctos</label><br><br>
+<button class="btn btn-aprobar">Guardar datos del emisor</button></form>
+<a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
+}
+
 async function vistaFirma(env: Env, nonce: string, mensaje?: string): Promise<Response> {
   const f = await estadoFirma(env);
   const habilitada = env.PERMITIR_CARGA_FIRMA === "si";
@@ -257,7 +287,7 @@ async function rutasLote(req: Request, env: Env, ctx: ExecutionContext, ruta: st
       const existentes = await duplicadosExistentes(env, items.map(({ f }) => f.identificacion));
       const dup = items.map(({ f }) => (existentes.get(`${f.identificacion}|${f.total_centavos}|${f.campo_valor.trim().toLowerCase()}`) ?? []).filter((x) => !facturas.some((y) => y.id === x.id)));
       return vistaAprobacionLote({
-        id: lote.id, version: lote.version_hash, expira: lote.token_expira!, total: `$${formato(lote.total_centavos)}`, comunes: comunesLote(env), nonce,
+        id: lote.id, version: lote.version_hash, expira: lote.token_expira!, total: `$${formato(lote.total_centavos)}`, comunes: await comunesLote(env), nonce,
         items: items.map(({ f, d }, k) => {
           const otros = dup[k];
           const enLote = facturas.find((y) => y.id !== f.id && (y.lote_orden ?? 0) < (f.lote_orden ?? 0) && y.identificacion === f.identificacion && y.total_centavos === f.total_centavos && y.campo_valor.trim().toLowerCase() === f.campo_valor.trim().toLowerCase());
@@ -272,7 +302,7 @@ async function rutasLote(req: Request, env: Env, ctx: ExecutionContext, ruta: st
     }
     // Abrir el resumen continúa (solo) las facturas YA aprobadas, en segundo plano.
     if (lote.estado === "EN_PROCESO") ctx.waitUntil(avanzarLote(env, lote.id, { maxFacturas: 4, maxMs: 14_000 }));
-    const emisor = emisorDe(env);
+    const emisor = await emisorDe(env);
     const res = resumir(facturas);
     const pausaAuto = lote.pausa_hasta && lote.pausa_hasta > new Date().toISOString();
     const est = lote.estado === "TERMINADO" ? (res.rechazadas || res.pendientes ? "pendiente" : "ok") : lote.estado === "EN_PROCESO" ? "info" : "mal";
@@ -328,7 +358,7 @@ async function rutasLote(req: Request, env: Env, ctx: ExecutionContext, ruta: st
       }
     }
     if (!entradas.length) return new Response("Este lote aún no tiene facturas autorizadas.", { status: 404 });
-    entradas.push({ nombre: "resumen.csv", datos: new TextEncoder().encode(resumenCsv(env, facturas)) });
+    entradas.push({ nombre: "resumen.csv", datos: new TextEncoder().encode(await resumenCsv(env, facturas)) });
     await auditar(env, actor, "lote_descargado", null, { lote: lote.id, archivos: entradas.length });
     return new Response(crearZip(entradas), {
       headers: {
@@ -362,7 +392,7 @@ export default {
       const datos = JSON.parse(s.datos_json) as DatosFactura;
       const duplicados = await posiblesDuplicados(env, s.identificacion, s.total_centavos, s.campo_valor, s.id);
       // Abrir el enlace nunca emite: solo muestra la previsualización.
-      return vistaAprobacion({ id: s.id, version: s.version_hash, datos: previsualizacion(emisorDe(env), datos), expira: s.token_expira!, duplicados, nonce });
+      return vistaAprobacion({ id: s.id, version: s.version_hash, datos: previsualizacion(await emisorDe(env), datos), expira: s.token_expira!, duplicados, nonce });
     }
     if (m && req.method === "POST") {
       const f = await req.formData();
@@ -470,6 +500,27 @@ export default {
       return pagina("Diagnóstico SRI", `<div class="banda info">CONEXIÓN CON EL SRI (PRUEBAS)</div><div class="tarjeta">${filas(res)}</div><a class="btn btn-sec" href="/">Ir al panel</a>`, nonce);
     }
     if (ruta === "/firma" && req.method === "GET") return vistaFirma(env, nonce);
+    if (ruta === "/configuracion/emisor" && req.method === "GET") return vistaEmisor(env, nonce);
+    if (ruta === "/configuracion/emisor" && req.method === "POST") {
+      const f = await req.formData();
+      const v = (k: string) => String(f.get(k) ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+      const e: Emisor = {
+        ruc: v("ruc").replace(/\D/g, ""), razonSocial: v("razonSocial").toUpperCase(), nombreComercial: v("nombreComercial"),
+        dirMatriz: v("dirMatriz"), dirEstablecimiento: v("dirEstablecimiento"), estab: v("estab"), ptoEmi: v("ptoEmi"),
+        obligadoContabilidad: v("obligadoContabilidad") === "SI" ? "SI" : "NO",
+        ...(v("contribuyenteRimpe") ? { contribuyenteRimpe: v("contribuyenteRimpe") } : {}),
+        ...(v("contribuyenteEspecial") ? { contribuyenteEspecial: v("contribuyenteEspecial") } : {}),
+        ...(v("agenteRetencion") ? { agenteRetencion: v("agenteRetencion") } : {}),
+      };
+      try {
+        if (!e.razonSocial || !e.dirMatriz || !e.dirEstablecimiento) throw new Error("Completa razón social y direcciones.");
+        if (v("confirmo") !== "si") throw new Error("Marca la confirmación de que los datos son correctos.");
+        await guardarEmisor(env, e, actor);
+        return vistaEmisor(env, nonce, "Datos del emisor guardados. Se usarán en las próximas facturas (ambiente de PRUEBAS).");
+      } catch (err) {
+        return vistaEmisor(env, nonce, (err as Error).message, e);
+      }
+    }
     if (ruta === "/firma/cliente.js" && req.method === "GET") {
       return new Response(firmaCliente, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
     }
